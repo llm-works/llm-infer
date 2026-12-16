@@ -31,16 +31,12 @@ class SharedBackendState:
     it as a constructor argument, so both see the same value. The main process
     writes it; the subprocess only reads it.
 
-    Under Py3.14 the default multiprocessing context switches from ``fork`` to
-    ``forkserver``. The Value must be created from the same context that spawns
-    the subprocess, otherwise passing it raises RuntimeError. When ``ctx`` is
-    omitted, the default context is used — correct as long as the subprocess
-    also uses the default.
+    ``ctx`` must be the context the subprocess starts in (appinfra's
+    ``process_context()``); a Value from another one fails to cross.
     """
 
-    def __init__(self, ctx: mp.context.BaseContext | None = None) -> None:
-        factory = ctx if ctx is not None else mp
-        self._value: Any = factory.Value("i", BackendState.INITIALIZING)
+    def __init__(self, ctx: mp.context.BaseContext) -> None:
+        self._value: Any = ctx.Value("i", BackendState.INITIALIZING)
 
     def get(self) -> BackendState:
         return BackendState(self._value.value)

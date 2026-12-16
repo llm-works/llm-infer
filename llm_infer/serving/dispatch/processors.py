@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import multiprocessing as mp
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +20,7 @@ from .types import (
     EmbeddingRequest,
     EmbeddingResponse,
     MetricsRequest,
+    ReplySink,
     Request,
     RequestStatus,
     Response,
@@ -45,7 +45,7 @@ class RequestProcessor(ABC):
         self,
         request: Any,
         handler: RequestHandler,
-        response_q: mp.Queue[Any],
+        response_q: ReplySink,
     ) -> None:
         """Pass to next processor if exists, or emit error for unhandled requests."""
         if self._next:
@@ -70,7 +70,7 @@ class RequestProcessor(ABC):
         self,
         request: Any,
         handler: RequestHandler,
-        response_q: mp.Queue[Any],
+        response_q: ReplySink,
     ) -> None:
         """Handle the request."""
 
@@ -78,7 +78,7 @@ class RequestProcessor(ABC):
         self,
         request: Any,
         handler: RequestHandler,
-        response_q: mp.Queue[Any],
+        response_q: ReplySink,
     ) -> None:
         """Process if can handle, otherwise pass to next."""
         if self.can_process(request):
@@ -97,7 +97,7 @@ class CancelProcessor(RequestProcessor):
         self,
         request: CancelRequest,
         handler: RequestHandler,
-        response_q: mp.Queue[Any],
+        response_q: ReplySink,
     ) -> None:
         found = handler.cancel(request.request_id)
         response_q.put(CancelResponse(id=request.id, found=found))
@@ -113,7 +113,7 @@ class MetricsProcessor(RequestProcessor):
         self,
         request: MetricsRequest,
         handler: RequestHandler,
-        response_q: mp.Queue[Any],
+        response_q: ReplySink,
     ) -> None:
         response = build_metrics_response(request.id, handler, request.reset_peak)
         response_q.put(response)
@@ -129,7 +129,7 @@ class AdapterProcessor(RequestProcessor):
         self,
         request: AdapterListRequest | AdapterRefreshRequest,
         handler: RequestHandler,
-        response_q: mp.Queue[Any],
+        response_q: ReplySink,
     ) -> None:
         if isinstance(request, AdapterListRequest):
             self._handle_list(request, handler, response_q)
@@ -140,7 +140,7 @@ class AdapterProcessor(RequestProcessor):
         self,
         request: AdapterListRequest,
         handler: RequestHandler,
-        response_q: mp.Queue[Any],
+        response_q: ReplySink,
     ) -> None:
         """List all loaded adapters."""
         manager = handler.get_adapter_manager()
@@ -165,7 +165,7 @@ class AdapterProcessor(RequestProcessor):
         self,
         request: AdapterRefreshRequest,
         handler: RequestHandler,
-        response_q: mp.Queue[Any],
+        response_q: ReplySink,
     ) -> None:
         """Refresh adapters (single or full scan)."""
         manager = handler.get_adapter_manager()
@@ -218,7 +218,7 @@ class EmbeddingProcessor(RequestProcessor):
         self,
         request: EmbeddingRequest,
         handler: RequestHandler,
-        response_q: mp.Queue[Any],
+        response_q: ReplySink,
     ) -> None:
         engine = handler.engine
         if not getattr(engine, "supports_embeddings", lambda: False)():
@@ -247,7 +247,7 @@ class InferenceProcessor(RequestProcessor):
         self,
         request: Request,
         handler: RequestHandler,
-        response_q: mp.Queue[Any],
+        response_q: ReplySink,
     ) -> None:
         if not handler.submit(request):
             response_q.put(handler.rejection(request))

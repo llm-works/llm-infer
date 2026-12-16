@@ -3,18 +3,18 @@
 
 """Main entry point for the inference server."""
 
-import multiprocessing as mp
 import signal
 import threading
 from collections.abc import Callable
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, cast
 
 from appinfra.app.fastapi import ServerBuilder
 from appinfra.app.fastapi.runtime.server import Server
 from appinfra.log import Logger
+from appinfra.runtime import Lazy, process_context
 from appinfra.size import size_str
-from appinfra.subprocess import Lazy
 from appinfra.time import Ticker, since, start
 
 from ..adapters import AdapterManager
@@ -106,14 +106,12 @@ class BootSequence:
         self._config = config
         self._lg = lg
 
-        # IPC
-        self._request_q: mp.Queue = mp.Queue()
-        self._response_q: mp.Queue = mp.Queue()
-
+        # Shared with the HTTP subprocess: made in the context it starts in
+        ctx = process_context()
         # Shared ready flag for health endpoint
-        self._ready = mp.Value("b", False)
+        self._ready = ctx.Value("b", False)
         # Backend state: the HTTP subprocess answers inference 503 while released
-        self._backend_state = SharedBackendState()
+        self._backend_state = SharedBackendState(ctx)
         # Handler calls from other threads (admin listener) run on the loop thread
         self._loop_tasks = LoopTasks()
 
@@ -143,14 +141,14 @@ class BootSequence:
         )
 
         self._server = self._build_server(model_name)
-        proc = self._server.start_subprocess()
+        self._server.start_subprocess()
 
         self._lg.info(
             "server started",
             extra={
                 "host": self._config.api.host,
                 "port": self.api_port,
-                "pid": proc.pid,
+                "pid": self._server.pid,
             },
         )
 
@@ -273,11 +271,13 @@ class BootSequence:
     def run_loop(self) -> None:
         """Phase 7: Run main request loop until shutdown."""
         assert self._handler is not None, "create_handler() must be called first"
+        assert self._server is not None, "start_server() must be called first"
+        inbox = self._server.inbox
+        assert inbox is not None, "the server is built with IPC"
         run_engine_loop(
             self._lg,
             self._handler,
-            self._request_q,
-            self._response_q,
+            inbox,
             self._shutdown,
             self._loop_tasks,
         )
@@ -316,8 +316,6 @@ class BootSequence:
            the in-flight HTTP calls, which can't be interrupted otherwise)
         4. Wait briefly for those calls to return
         5. Stop the HTTP server
-        6. Detach the IPC queues, so exit never blocks flushing into a pipe
-           the stopped HTTP subprocess no longer reads
         """
         if self._memory_ticker and self._memory_ticker.is_running():
             self._memory_ticker.stop()
@@ -336,9 +334,6 @@ class BootSequence:
                 "server",
                 lambda: server.stop(timeout=self._config.dispatch.server_stop_timeout),
             )
-
-        for q in (self._request_q, self._response_q):
-            q.cancel_join_thread()
 
     def _run_shutdown_step(self, name: str, step: Callable[[], None]) -> None:
         """Run one shutdown step; log and continue on failure."""
@@ -439,7 +434,8 @@ class BootSequence:
         return cast(
             Server,
             routes_builder.done()
-            .subprocess.with_ipc(self._request_q, self._response_q)
+            .subprocess.with_ipc()
+            .with_reply_key(attrgetter("id"))  # the route-made request id
             .with_log_file(cfg.log_file)
             .with_auto_restart(enabled=True)
             .with_response_timeout(cfg.response_timeout)

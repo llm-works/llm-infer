@@ -372,7 +372,7 @@ def _register_chat_completion_routes(
     async def chat_completions(
         body: ChatCompletionRequest, request: Request
     ) -> ChatCompletionResponse | StreamingResponse | JSONResponse:
-        lg: Logger = request.state.lg
+        lg: Logger = request.app.state.lg
         ipc = request.app.state.ipc_channel
         request_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         if body.stream:
@@ -391,7 +391,7 @@ def _register_legacy_completion_routes(router: APIRouter, model_name: str) -> No
     async def completions(
         body: CompletionRequest, request: Request
     ) -> CompletionResponse | StreamingResponse | JSONResponse:
-        lg: Logger = request.state.lg
+        lg: Logger = request.app.state.lg
         ipc = request.app.state.ipc_channel
         request_id = f"cmpl-{uuid.uuid4().hex[:24]}"
         if body.stream:
@@ -448,7 +448,7 @@ def _register_embedding_routes(router: APIRouter, model_name: str) -> None:
         body: EmbeddingRequest, request: Request
     ) -> EmbeddingResponse | JSONResponse:
         """Generate embeddings for input text(s)."""
-        lg: Logger = request.state.lg
+        lg: Logger = request.app.state.lg
         ipc = request.app.state.ipc_channel
         return await _handle_embedding_request(lg, body, ipc, model_name)
 
@@ -458,7 +458,7 @@ class OpenAIRouterConfig:
     """Pickle-safe config for building the OpenAI-compatible router.
 
     Bundled into a single argument so the factory can cross the
-    ``appinfra.subprocess.Lazy`` boundary (Py3.14 forkserver).
+    ``appinfra.runtime.Lazy`` boundary (Py3.14 forkserver).
     """
 
     model_name: str

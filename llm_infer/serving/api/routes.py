@@ -112,7 +112,7 @@ def create_routes(model_name: str) -> APIRouter:
         body: GenerateRequest, request: Request
     ) -> GenerateResponse | JSONResponse:
         """Generate text from a prompt."""
-        lg: Logger = request.state.lg
+        lg: Logger = request.app.state.lg
         return await _handle_generate(lg, body, request.app.state.ipc_channel, request)
 
     @router.get(
@@ -125,7 +125,7 @@ def create_routes(model_name: str) -> APIRouter:
     ) -> dict | JSONResponse:
         """Get server metrics including GPU memory and KV cache usage."""
         return await _handle_metrics(
-            request.state.lg, request.app.state.ipc_channel, reset_peak
+            request.app.state.lg, request.app.state.ipc_channel, reset_peak
         )
 
     return router

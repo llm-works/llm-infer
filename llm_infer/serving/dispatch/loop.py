@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The llm-infer Authors
 
-"""Engine loop for processing requests from queue."""
+"""Engine loop: requests from the HTTP subprocess's inbox, replies back to it."""
 
 from __future__ import annotations
 
-import multiprocessing as mp
 import queue
 import threading
 from collections.abc import Callable
@@ -13,22 +12,42 @@ from concurrent.futures import Future
 from queue import Empty
 from typing import Any, TypeVar
 
+from appinfra.app.fastapi import Inbox
 from appinfra.log import Logger
 
 from .handler import RequestHandler
 from .processors import RequestProcessor, create_request_processor_chain
+from .types import ReplySink, ResponseError
 
 T = TypeVar("T")
+
+
+class InboxSink:
+    """The handler's replies, on the inbox under their request's id.
+
+    A reply carrying ``error`` fails its request with ResponseError; the inbox
+    drops a reply after its request's final one.
+    """
+
+    def __init__(self, inbox: Inbox) -> None:
+        self._inbox = inbox
+
+    def put(self, item: Any) -> None:
+        """Reply *item* to its request; a stream chunk ends it only when final."""
+        if getattr(item, "error", None):
+            self._inbox.fail(item.id, ResponseError(item))
+        else:
+            self._inbox.reply(item.id, item, final=getattr(item, "is_final", True))
 
 
 def _process_incoming_request(
     handler: RequestHandler,
     request: Any,
-    response_q: mp.Queue,  # type: ignore[type-arg]
+    replies: ReplySink,
     processor_chain: RequestProcessor,
 ) -> None:
     """Process a single incoming request using the processor chain."""
-    processor_chain.process(request, handler, response_q)
+    processor_chain.process(request, handler, replies)
 
 
 class LoopTasks:
@@ -70,36 +89,35 @@ class LoopTasks:
 def run_engine_loop(
     lg: Logger,
     handler: RequestHandler,
-    request_q: mp.Queue,  # type: ignore[type-arg]
-    response_q: mp.Queue,  # type: ignore[type-arg]
+    inbox: Inbox,
     shutdown: threading.Event,
     loop_tasks: LoopTasks,
     poll_timeout: float = 0.01,
 ) -> None:
-    """Main loop: read requests, process via handler, send responses."""
-    handler.set_response_queue(response_q)
+    """Main loop: take requests from *inbox*, process via handler, reply."""
+    replies = InboxSink(inbox)
+    handler.set_response_queue(replies)
     handler.set_logger(lg)
 
     processor_chain = create_request_processor_chain()
 
     while not shutdown.is_set():
         try:
-            request = request_q.get(timeout=poll_timeout)
-            _process_incoming_request(handler, request, response_q, processor_chain)
-        except Empty:
+            # Also sends the replies kept for clients that had no room
+            _, request = inbox.recv(timeout=poll_timeout)
+        except TimeoutError:
             pass
+        else:
+            _process_incoming_request(handler, request, replies, processor_chain)
         loop_tasks.run_pending()
         for response in handler.step():
-            lg.trace("queueing response", extra={"response_id": response.id})
-            response_q.put(response)
-            lg.trace("response queued", extra={"response_id": response.id})
+            replies.put(response)
 
 
 def run_engine_loop_async(
     lg: Logger,
     handler: RequestHandler,
-    request_q: mp.Queue,
-    response_q: mp.Queue,
+    inbox: Inbox,
     shutdown: threading.Event,
     loop_tasks: LoopTasks,
 ) -> threading.Thread:
@@ -108,8 +126,7 @@ def run_engine_loop_async(
     Args:
         lg: Logger instance.
         handler: The request execution strategy.
-        request_q: Queue to receive requests from uvicorn.
-        response_q: Queue to send responses to uvicorn.
+        inbox: The HTTP subprocess's requests, replied to by request id.
         shutdown: Event to signal shutdown.
         loop_tasks: Calls other threads run on the loop thread.
 
@@ -118,7 +135,7 @@ def run_engine_loop_async(
     """
     thread = threading.Thread(
         target=run_engine_loop,
-        args=(lg, handler, request_q, response_q, shutdown, loop_tasks),
+        args=(lg, handler, inbox, shutdown, loop_tasks),
         daemon=True,
     )
     thread.start()

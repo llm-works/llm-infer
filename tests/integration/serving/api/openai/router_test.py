@@ -9,9 +9,8 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from appinfra.log import Logger
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from starlette.middleware.base import BaseHTTPMiddleware
 
 from llm_infer.serving.api.openai.router import (
     OpenAIRouterConfig,
@@ -22,12 +21,6 @@ from llm_infer.serving.dispatch.types import (
 )
 from llm_infer.serving.dispatch.types import RequestStatus
 from llm_infer.serving.dispatch.types import Response as InternalResponse
-
-
-class _LgInjector(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next: Any) -> Any:
-        request.state.lg = MagicMock(spec=Logger)
-        return await call_next(request)
 
 
 class _StubIPC:
@@ -45,7 +38,7 @@ class _StubIPC:
 def _client(response: Any | Exception, model_name: str = "test-model") -> TestClient:
     app = FastAPI()
     app.state.ipc_channel = _StubIPC(response)
-    app.add_middleware(_LgInjector)
+    app.state.lg = MagicMock(spec=Logger)
     app.include_router(
         create_openai_router(OpenAIRouterConfig(model_name=model_name)), prefix="/v1"
     )

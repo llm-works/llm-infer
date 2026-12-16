@@ -11,33 +11,30 @@ from unittest.mock import MagicMock
 
 import pytest
 from appinfra.log import Logger
-from appinfra.service.errors import (
-    ChannelClosedError,
-    ChannelError,
-    ChannelResponseError,
-    ChannelTimeoutError,
-)
+from appinfra.runtime import ChanClosedError
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 from llm_infer.serving.api.errors import raise_for_error_status, submit_or_timeout
-from llm_infer.serving.dispatch.types import RequestStatus, Response
+from llm_infer.serving.dispatch.types import RequestStatus, Response, ResponseError
 
 
-class _RaisingIPC:
-    """IPC stub whose submit() raises the given exception."""
+class _IPC:
+    """IPC stub whose submit() raises the given exception, or returns the given reply."""
 
-    def __init__(self, exc: Exception) -> None:
-        self._exc = exc
+    def __init__(self, answer: Exception | Response) -> None:
+        self._answer = answer
 
-    async def submit(self, request: Any) -> Any:
-        raise self._exc
+    async def submit(self, request: Any, timeout: float | None = None) -> Any:
+        if isinstance(self._answer, Exception):
+            raise self._answer
+        return self._answer
 
 
-async def _submit(exc: Exception) -> JSONResponse:
+async def _submit(answer: Exception | Response) -> JSONResponse:
     result = await submit_or_timeout(
         MagicMock(spec=Logger),
-        _RaisingIPC(exc),
+        _IPC(answer),
         Response(id="r1", status=RequestStatus.PENDING),
     )
     assert isinstance(result, JSONResponse)
@@ -51,7 +48,7 @@ def _error(resp: JSONResponse) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_timeout_maps_to_504() -> None:
-    resp = await _submit(ChannelTimeoutError("Request r1 timed out after 300s"))
+    resp = await _submit(TimeoutError("Request r1 timed out after 300s"))
 
     assert resp.status_code == 504
     assert _error(resp)["code"] == "timeout"
@@ -59,9 +56,7 @@ async def test_timeout_maps_to_504() -> None:
 
 @pytest.mark.asyncio
 async def test_closed_channel_maps_to_503() -> None:
-    resp = await _submit(
-        ChannelClosedError("Channel closed while waiting for response")
-    )
+    resp = await _submit(ChanClosedError("closed"))
 
     assert resp.status_code == 503
     assert _error(resp) == {
@@ -69,15 +64,6 @@ async def test_closed_channel_maps_to_503() -> None:
         "type": "server_error",
         "code": "unavailable",
     }
-
-
-@pytest.mark.asyncio
-async def test_error_response_maps_to_500_with_message() -> None:
-    """appinfra raises ChannelError when the response carries `error`."""
-    resp = await _submit(ChannelError("Request failed: vLLM server error: boom"))
-
-    assert resp.status_code == 500
-    assert _error(resp)["message"] == "Request failed: vLLM server error: boom"
 
 
 @pytest.mark.asyncio
@@ -89,7 +75,7 @@ async def test_backend_client_error_keeps_status_and_message() -> None:
         error="max_tokens=40000 cannot be greater than max_model_len=32768.",
         http_status=400,
     )
-    resp = await _submit(ChannelResponseError(response))
+    resp = await _submit(ResponseError(response))  # as the engine loop fails it
 
     assert resp.status_code == 400
     assert _error(resp) == {
@@ -102,7 +88,7 @@ async def test_backend_client_error_keeps_status_and_message() -> None:
 @pytest.mark.asyncio
 async def test_error_response_without_status_maps_to_500() -> None:
     response = Response(id="r1", status=RequestStatus.FAILED, error="boom")
-    resp = await _submit(ChannelResponseError(response))
+    resp = await _submit(ResponseError(response))
 
     assert resp.status_code == 500
     assert _error(resp)["message"] == "Request failed: boom"

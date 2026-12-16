@@ -13,7 +13,6 @@ from unittest.mock import MagicMock
 
 import pytest
 from appinfra.log import Logger
-from appinfra.service.errors import ChannelError, ChannelTimeoutError
 from fastapi.responses import JSONResponse
 
 from llm_infer.serving.api import cancel as cancel_module
@@ -25,6 +24,7 @@ from llm_infer.serving.dispatch.types import (
     Request,
     RequestStatus,
     Response,
+    ResponseError,
     StreamChunk,
 )
 
@@ -42,7 +42,7 @@ class _IPC:
             return CancelResponse(id=request.id, found=True)
         return await self._on_submit()
 
-    async def submit_stream(self, request: Any) -> Any:
+    async def stream(self, request: Any, timeout: float | None = None) -> Any:
         result = await self._on_submit()
         yield result
 
@@ -99,7 +99,7 @@ async def test_success_returns_response_without_cancel() -> None:
 @pytest.mark.asyncio
 async def test_timeout_cancels_and_returns_504() -> None:
     async def time_out() -> Any:
-        raise ChannelTimeoutError("Request r1 timed out after 300s")
+        raise TimeoutError("Request r1 timed out after 300s")
 
     ipc = _IPC(time_out)
     result = await _submit(ipc, None)
@@ -126,7 +126,9 @@ async def test_error_response_does_not_cancel() -> None:
     """A failed request has already ended on the engine side."""
 
     async def fail() -> Any:
-        raise ChannelError("Request failed: boom")
+        raise ResponseError(
+            Response(id="r1", status=RequestStatus.FAILED, error="boom")
+        )
 
     ipc = _IPC(fail)
     result = await _submit(ipc, None)
@@ -211,7 +213,7 @@ def _generator(ipc: _IPC) -> ChatStreamingGenerator:
 @pytest.mark.asyncio
 async def test_stream_chunk_timeout_cancels() -> None:
     async def time_out() -> Any:
-        raise ChannelTimeoutError("Stream r1 timed out waiting for chunk")
+        raise TimeoutError("Stream r1 timed out waiting for chunk")
 
     ipc = _IPC(time_out)
     events = [e async for e in _generator(ipc).stream(_request())]

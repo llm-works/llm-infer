@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+from appinfra.runtime import process_context
+
 from llm_infer.serving.admin.state import BackendState, SharedBackendState
 
 
 def test_shared_state_starts_initializing() -> None:
-    assert SharedBackendState().get() == BackendState.INITIALIZING
+    assert SharedBackendState(process_context()).get() == BackendState.INITIALIZING

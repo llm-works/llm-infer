@@ -10,22 +10,22 @@ import asyncio
 from typing import Any
 
 from appinfra.log import Logger
-from appinfra.service.errors import (
-    ChannelClosedError,
-    ChannelError,
-    ChannelResponseError,
-)
+from appinfra.runtime import ChanClosedError
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from starlette.requests import Request as HTTPRequest
 
-from ..dispatch.types import RequestStatus
+from ..dispatch.types import RequestStatus, ResponseError
 from .cancel import send_cancel, wait_for_disconnect
+
+# What a request to the engine side can fail with
+IPC_ERRORS = (TimeoutError, ResponseError, ChanClosedError)
 
 # Status -> (HTTP code, default message)
 #
-# appinfra's channel raises ChannelError for any response whose `error` field is
-# set, so a response only reaches raise_for_error_status() with `error` unset.
+# The engine loop fails any request whose response has `error` set, and its
+# submit() raises ResponseError, so a response only reaches
+# raise_for_error_status() with `error` unset.
 # Statuses that must keep their own HTTP code are sent without `error` and rely
 # on the default message here.
 _ERROR_MAPPINGS: dict[RequestStatus, tuple[int, str]] = {
@@ -97,8 +97,8 @@ async def submit_or_timeout(lg: Logger, ipc: Any, request: Any) -> Any | JSONRes
 
     - timeout: 504
     - channel closed (the server is shutting down): 503
-    - any other ChannelError (raised when the response carries `error`): 500
-      with the error text
+    - a response carrying `error`: its backend status if it has one, else
+      500 with the error text
 
     Args:
         lg: Logger for recording IPC failures.
@@ -110,19 +110,19 @@ async def submit_or_timeout(lg: Logger, ipc: Any, request: Any) -> Any | JSONRes
     """
     try:
         return await ipc.submit(request)
-    except (TimeoutError, ChannelError) as e:
+    except IPC_ERRORS as e:
         return _ipc_error_response(lg, request.id, e)
 
 
 def _ipc_error_response(lg: Logger, request_id: str, e: Exception) -> JSONResponse:
     """Map a failed IPC submit to an error response (see submit_or_timeout)."""
-    if isinstance(e, TimeoutError):  # ChannelTimeoutError is a TimeoutError
+    if isinstance(e, TimeoutError):
         lg.warning("IPC timeout", extra={"request_id": request_id, "error": str(e)})
         return _error_json(504, str(e), "timeout")
-    if isinstance(e, ChannelClosedError):
+    if isinstance(e, ChanClosedError):
         lg.warning("IPC closed", extra={"request_id": request_id, "error": str(e)})
         return _error_json(503, "Server shutting down", "unavailable")
-    if isinstance(e, ChannelResponseError):
+    if isinstance(e, ResponseError):
         status: int | None = getattr(e.response, "http_status", None)
         if status is not None:
             return _backend_rejected_json(lg, request_id, status, e)
@@ -131,7 +131,7 @@ def _ipc_error_response(lg: Logger, request_id: str, e: Exception) -> JSONRespon
 
 
 def _backend_rejected_json(
-    lg: Logger, request_id: str, status: int, e: ChannelResponseError
+    lg: Logger, request_id: str, status: int, e: ResponseError
 ) -> JSONResponse:
     """Answer a request the backend rejected with the backend's status and message."""
     # Imported here: the openai package imports this module at load time.
@@ -180,7 +180,7 @@ async def submit_inference(
         return _error_json(499, "Client disconnected", "client_closed")
     try:
         return submit.result()
-    except (TimeoutError, ChannelError) as e:
+    except IPC_ERRORS as e:
         if isinstance(e, TimeoutError):
             send_cancel(lg, ipc, request.id)
         return _ipc_error_response(lg, request.id, e)
