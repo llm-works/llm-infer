@@ -39,6 +39,7 @@ def test_shutdown_order() -> None:
         call.handler.shutdown(),
         call.engine.shutdown(),
         call.handler.join(1.5),
+        call.server.inbox.flush(),  # the handler's last replies, kept for slow clients
         call.server.stop(timeout=0.5),
     ]
 

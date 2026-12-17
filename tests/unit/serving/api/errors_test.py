@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from appinfra.log import Logger
-from appinfra.runtime import ChanClosedError
+from appinfra.runtime import ChanClosedError, StoppedError
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
@@ -64,6 +64,15 @@ async def test_closed_channel_maps_to_503() -> None:
         "type": "server_error",
         "code": "unavailable",
     }
+
+
+@pytest.mark.asyncio
+async def test_a_wait_stopped_by_server_shutdown_maps_to_503() -> None:
+    """server.stop() ends a route's IPC wait with StoppedError."""
+    resp = await _submit(StoppedError("stopped"))
+
+    assert resp.status_code == 503
+    assert _error(resp)["message"] == "Server shutting down"
 
 
 @pytest.mark.asyncio

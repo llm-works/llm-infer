@@ -10,7 +10,7 @@ import asyncio
 from typing import Any
 
 from appinfra.log import Logger
-from appinfra.runtime import ChanClosedError
+from appinfra.runtime import ChanClosedError, StoppedError
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from starlette.requests import Request as HTTPRequest
@@ -18,8 +18,9 @@ from starlette.requests import Request as HTTPRequest
 from ..dispatch.types import RequestStatus, ResponseError
 from .cancel import send_cancel, wait_for_disconnect
 
-# What a request to the engine side can fail with
-IPC_ERRORS = (TimeoutError, ResponseError, ChanClosedError)
+# What a request to the engine side can fail with; server.stop() ends a
+# route's wait with StoppedError
+IPC_ERRORS = (TimeoutError, ResponseError, ChanClosedError, StoppedError)
 
 # Status -> (HTTP code, default message)
 #
@@ -96,7 +97,7 @@ async def submit_or_timeout(lg: Logger, ipc: Any, request: Any) -> Any | JSONRes
     """Submit request via IPC, mapping channel failures to error responses.
 
     - timeout: 504
-    - channel closed (the server is shutting down): 503
+    - the server shutting down (the wait stopped, or the channel closed): 503
     - a response carrying `error`: its backend status if it has one, else
       500 with the error text
 
@@ -119,7 +120,7 @@ def _ipc_error_response(lg: Logger, request_id: str, e: Exception) -> JSONRespon
     if isinstance(e, TimeoutError):
         lg.warning("IPC timeout", extra={"request_id": request_id, "error": str(e)})
         return _error_json(504, str(e), "timeout")
-    if isinstance(e, ChanClosedError):
+    if isinstance(e, (ChanClosedError, StoppedError)):
         lg.warning("IPC closed", extra={"request_id": request_id, "error": str(e)})
         return _error_json(503, "Server shutting down", "unavailable")
     if isinstance(e, ResponseError):

@@ -26,7 +26,8 @@ class InboxSink:
     """The handler's replies, on the inbox under their request's id.
 
     A reply carrying ``error`` fails its request with ResponseError; the inbox
-    drops a reply after its request's final one.
+    drops a reply after its request's final one. A stream reply its client has
+    no room for is kept, and sent only by the inbox's recv() or flush().
     """
 
     def __init__(self, inbox: Inbox) -> None:

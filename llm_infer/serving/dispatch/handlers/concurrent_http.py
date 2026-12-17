@@ -39,7 +39,7 @@ class ConcurrentHttpHandler(RequestHandler):
     - Bounded memory usage (max_pending queue limit)
     - Thread-safe (httpx.Client supports concurrent use)
     - I/O-bound HTTP calls release GIL efficiently
-    - Supports streaming via response queue
+    - Supports streaming via the reply sink
 
     Use for: vLLM server, Ollama, or any HTTP-based inference backend.
     """

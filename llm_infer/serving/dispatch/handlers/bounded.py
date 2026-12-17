@@ -39,7 +39,7 @@ class BoundedQueueHandler(SequentialHandler):
     - Fair FIFO queuing
     - Supports batched decode when max_batch_size > 1; with 1, processes
       requests one at a time like SequentialHandler
-    - Supports streaming via response queue (single-request mode only)
+    - Supports streaming via the reply sink (single-request mode only)
 
     Use for: production with latency SLOs, memory-constrained environments.
     """

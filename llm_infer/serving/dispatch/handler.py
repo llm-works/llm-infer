@@ -582,7 +582,7 @@ class RequestHandler(ABC):
             return failure_response(request.id, e)
 
     def _stream_tokens_to_queue(self, request: Request, stream: Any) -> None:
-        """Stream tokens from generator to response queue."""
+        """Stream tokens from generator to the reply sink."""
         assert self._response_q is not None
         for token in stream:
             chunk = StreamChunk(id=request.id, token=token)

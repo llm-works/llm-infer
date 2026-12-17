@@ -315,7 +315,9 @@ class BootSequence:
         3. Engine shutdown (stops an auto-started vLLM server; its exit ends
            the in-flight HTTP calls, which can't be interrupted otherwise)
         4. Wait briefly for those calls to return
-        5. Stop the HTTP server
+        5. Send the replies the inbox kept for slow clients, those that have
+           room now (the engine loop, which sent them, has exited)
+        6. Stop the HTTP server
         """
         if self._memory_ticker and self._memory_ticker.is_running():
             self._memory_ticker.stop()
@@ -330,12 +332,14 @@ class BootSequence:
 
         if self._server and self._server.is_running:
             server = self._server
+            if (inbox := server.inbox) is not None:
+                self._run_shutdown_step("replies", inbox.flush)
             self._run_shutdown_step(
                 "server",
                 lambda: server.stop(timeout=self._config.dispatch.server_stop_timeout),
             )
 
-    def _run_shutdown_step(self, name: str, step: Callable[[], None]) -> None:
+    def _run_shutdown_step(self, name: str, step: Callable[[], object]) -> None:
         """Run one shutdown step; log and continue on failure."""
         self._lg.debug("shutting down...", extra={"step": name})
         try:

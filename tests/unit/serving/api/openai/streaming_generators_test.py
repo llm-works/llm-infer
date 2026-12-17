@@ -11,7 +11,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from appinfra.log import Logger
-from appinfra.runtime import ChanClosedError
+from appinfra.runtime import ChanClosedError, StoppedError
 
 from llm_infer.response.parsers.think import ThinkTagNormalizer
 from llm_infer.schemas.openai import FinishReason
@@ -168,11 +168,19 @@ class TestChatStreamingGenerator:
         gen = self._make(raise_exc=TimeoutError("ipc timeout"))
         result = asyncio.run(_collect(gen.stream(_request())))
         # Header chunk + error event + [DONE]
-        assert "timeout" in result[-2]
+        error = json.loads(result[-2].removeprefix("data: ").strip())["error"]
+        assert error["code"] == "timeout"
         assert "[DONE]" in result[-1]
 
     def test_closed_channel_emits_error_event(self) -> None:
         gen = self._make(raise_exc=ChanClosedError("closed"))
+        result = asyncio.run(_collect(gen.stream(_request())))
+        error = json.loads(result[-2].removeprefix("data: ").strip())["error"]
+        assert error["code"] == "error"
+        assert "[DONE]" in result[-1]
+
+    def test_a_stream_stopped_by_server_shutdown_emits_error_event(self) -> None:
+        gen = self._make(raise_exc=StoppedError("stopped"))
         result = asyncio.run(_collect(gen.stream(_request())))
         error = json.loads(result[-2].removeprefix("data: ").strip())["error"]
         assert error["code"] == "error"
