@@ -184,6 +184,7 @@ class TestChatStreamingGenerator:
         result = asyncio.run(_collect(gen.stream(_request())))
         error = json.loads(result[-2].removeprefix("data: ").strip())["error"]
         assert error["code"] == "error"
+        assert error["message"] == "Server shutting down"  # as blocking requests get
         assert "[DONE]" in result[-1]
 
     def test_failed_generation_emits_error_event(self) -> None:

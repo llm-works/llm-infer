@@ -18,9 +18,13 @@ from starlette.requests import Request as HTTPRequest
 from ..dispatch.types import RequestStatus, ResponseError
 from .cancel import send_cancel, wait_for_disconnect
 
-# What a request to the engine side can fail with; server.stop() ends a
-# route's wait with StoppedError
-IPC_ERRORS = (TimeoutError, ResponseError, ChanClosedError, StoppedError)
+# Those of the server shutting down: server.stop() ends a route's wait with
+# StoppedError
+SHUTDOWN_ERRORS = (ChanClosedError, StoppedError)
+SHUTDOWN_MESSAGE = "Server shutting down"
+
+# What a request to the engine side can fail with
+IPC_ERRORS = (TimeoutError, ResponseError, *SHUTDOWN_ERRORS)
 
 # Status -> (HTTP code, default message)
 #
@@ -120,9 +124,9 @@ def _ipc_error_response(lg: Logger, request_id: str, e: Exception) -> JSONRespon
     if isinstance(e, TimeoutError):
         lg.warning("IPC timeout", extra={"request_id": request_id, "error": str(e)})
         return _error_json(504, str(e), "timeout")
-    if isinstance(e, (ChanClosedError, StoppedError)):
+    if isinstance(e, SHUTDOWN_ERRORS):
         lg.warning("IPC closed", extra={"request_id": request_id, "error": str(e)})
-        return _error_json(503, "Server shutting down", "unavailable")
+        return _error_json(503, SHUTDOWN_MESSAGE, "unavailable")
     if isinstance(e, ResponseError):
         status: int | None = getattr(e.response, "http_status", None)
         if status is not None:

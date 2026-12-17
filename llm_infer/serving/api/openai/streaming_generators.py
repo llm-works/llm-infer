@@ -16,7 +16,7 @@ from appinfra.log import Logger
 
 from ....schemas.openai import AdapterInfoResponse, FinishReason, Role
 from ..cancel import send_cancel
-from ..errors import IPC_ERRORS
+from ..errors import IPC_ERRORS, SHUTDOWN_ERRORS, SHUTDOWN_MESSAGE
 from .streaming import (
     create_chat_chunk,
     create_completion_chunk,
@@ -95,8 +95,8 @@ class StreamingGenerator(ABC):
     def _handle_ipc_error(self, e: Exception) -> tuple[str, str]:
         """Handle an IPC failure: log and return error SSE events.
 
-        Covers timeouts, a closed channel, and ResponseError, raised when the
-        engine side fails the request.
+        Covers timeouts, the server shutting down, and ResponseError, raised
+        when the engine side fails the request.
         """
         is_timeout = isinstance(e, TimeoutError)
         self._lg.warning(
@@ -104,7 +104,8 @@ class StreamingGenerator(ABC):
             extra={"request_id": self.request_id, "exception": e},
         )
         code = "timeout" if is_timeout else "error"
-        return format_sse_error(str(e), code=code), format_sse_done()
+        message = SHUTDOWN_MESSAGE if isinstance(e, SHUTDOWN_ERRORS) else str(e)
+        return format_sse_error(message, code=code), format_sse_done()
 
     def _adjust_finish_reason(
         self, finish_reason: FinishReason, completion_tokens: int | None
