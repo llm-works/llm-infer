@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from ...engines.protocol import EngineRequestError
 from ...schemas.openai import FinishReason
@@ -154,16 +154,34 @@ class StreamChunk:
     adapter: ResponseAdapterInfo | None = None
 
 
+class ReplySink(Protocol):
+    """Where a handler puts its replies and stream chunks."""
+
+    def put(self, item: Any) -> None: ...
+
+
+class ResponseError(Exception):
+    """The engine side answered with an error; ``response`` is its reply."""
+
+    def __init__(self, response: Any) -> None:
+        super().__init__(response)  # args are what unpickling passes back
+        self.response = response
+
+    def __str__(self) -> str:
+        return f"Request failed: {self.response.error}"
+
+
 def refusal_message(
     request: Request, status: RequestStatus, message: str
 ) -> Response | StreamChunk:
     """Build the message that answers a request without running it.
 
     Streaming requests get a final chunk carrying `message` as its error; the
-    channel raises it as ChannelError, which the streaming generator turns into
-    an SSE error event. Blocking requests get a bare `status` response: an
-    `error` there would also become a ChannelError and lose the status, whose
-    HTTP code and message come from the API layer's status mapping instead.
+    engine loop fails the request with it as ResponseError, which the
+    streaming generator turns into an SSE error event. Blocking requests get a
+    bare `status` response: an `error` there would also become a ResponseError
+    and lose the status, whose HTTP code and message come from the API layer's
+    status mapping instead.
     """
     if request.stream:
         return StreamChunk(id=request.id, token="", is_final=True, error=message)

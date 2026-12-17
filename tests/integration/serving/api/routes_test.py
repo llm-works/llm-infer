@@ -11,9 +11,8 @@ from unittest.mock import MagicMock
 
 import pytest
 from appinfra.log import Logger
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from starlette.middleware.base import BaseHTTPMiddleware
 
 from llm_infer.serving.api.routes import create_routes
 from llm_infer.serving.dispatch.types import (
@@ -23,12 +22,6 @@ from llm_infer.serving.dispatch.types import (
 from llm_infer.serving.dispatch.types import (
     Response as InternalResponse,
 )
-
-
-class _LgInjector(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next: Any) -> Any:
-        request.state.lg = MagicMock(spec=Logger)
-        return await call_next(request)
 
 
 class _StubIPC:
@@ -46,7 +39,7 @@ class _StubIPC:
 def _make_app(ipc: _StubIPC) -> FastAPI:
     app = FastAPI()
     app.state.ipc_channel = ipc
-    app.add_middleware(_LgInjector)
+    app.state.lg = MagicMock(spec=Logger)
     app.include_router(create_routes("test-model"))
     return app
 
@@ -185,9 +178,11 @@ def test_metrics_failed_status_logs_warning(monkeypatch: pytest.MonkeyPatch) -> 
         lambda lg, response: seen.append((lg, response)),
     )
 
+    # A reply carrying `error` fails its request on the engine side; only a bare
+    # status gets here
     failed = MagicMock()
     failed.status = RequestStatus.FAILED
-    failed.error = "boom"
+    failed.error = None
     ipc = _StubIPC(failed)
     client = TestClient(_make_app(ipc), raise_server_exceptions=False)
     resp = client.get("/metrics")
@@ -195,4 +190,3 @@ def test_metrics_failed_status_logs_warning(monkeypatch: pytest.MonkeyPatch) -> 
     assert len(seen) == 1
     _, observed = seen[0]
     assert observed.status is RequestStatus.FAILED
-    assert observed.error == "boom"

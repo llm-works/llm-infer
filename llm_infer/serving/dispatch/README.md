@@ -18,11 +18,12 @@ Main Process                          Uvicorn Subprocess
 │  InferenceEngine       │            │  FastAPI (api/)        │
 │       │                │            │       │                │
 │       ▼                │            │       ▼                │
-│  RequestHandler        │◄──────────▶│  request_q / response_q│
-│  (seq/bounded/batch)   │  mp.Queue  │                        │
-│       │                │            │  POST /generate        │
-│       ▼                │            │  GET /health           │
-│  run_engine_loop       │            │                        │
+│  RequestHandler        │◄──────────▶│  ipc.submit / stream   │
+│  (seq/bounded/batch)   │  appinfra  │                        │
+│       │                │  inbox     │                        │
+│       ▼                │            │  POST /generate        │
+│  run_engine_loop       │            │  GET /health           │
+│  (server.inbox)        │            │                        │
 │                        │            │  uvicorn (isolated)    │
 └────────────────────────┘            └────────────────────────┘
 ```
@@ -39,7 +40,7 @@ inference/dispatch/
 │   ├── sequential.py    # SequentialHandler (1 at a time)
 │   ├── bounded.py       # BoundedQueueHandler (reject when full)
 │   └── batching.py      # ContinuousBatchingHandler (stub)
-├── loop.py              # run_engine_loop
+├── loop.py              # run_engine_loop, InboxSink
 └── main.py              # Entry point, CLI
 ```
 

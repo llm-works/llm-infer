@@ -9,9 +9,8 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from appinfra.log import Logger
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from starlette.middleware.base import BaseHTTPMiddleware
 
 from llm_infer.serving.api.adapters import create_adapter_router
 from llm_infer.serving.dispatch.types import (
@@ -28,14 +27,6 @@ def _ok(obj: Any) -> Any:
     return obj
 
 
-class _LgInjector(BaseHTTPMiddleware):
-    """Inject a logger into request.state, mirroring real middleware."""
-
-    async def dispatch(self, request: Request, call_next: Any) -> Any:
-        request.state.lg = MagicMock(spec=Logger)
-        return await call_next(request)
-
-
 class _StubIPC:
     """Stub IPC channel that records submissions and returns canned responses."""
 
@@ -43,7 +34,7 @@ class _StubIPC:
         self.response = response
         self.submitted: list[Any] = []
 
-    async def submit(self, request: Any) -> Any:
+    async def submit(self, request: Any, timeout: float | None = None) -> Any:
         self.submitted.append(request)
         if isinstance(self.response, Exception):
             raise self.response
@@ -53,7 +44,7 @@ class _StubIPC:
 def _make_app(ipc: _StubIPC) -> FastAPI:
     app = FastAPI()
     app.state.ipc_channel = ipc
-    app.add_middleware(_LgInjector)
+    app.state.lg = MagicMock(spec=Logger)
     app.include_router(create_adapter_router(), prefix="/v1")
     return app
 
@@ -126,16 +117,18 @@ def test_list_adapters_timeout_returns_504() -> None:
 
 
 def test_list_adapters_failed_status_returns_500() -> None:
+    # A reply carrying `error` fails its request on the engine side; only a bare
+    # status gets here
     failed = MagicMock()
     failed.status = RequestStatus.FAILED
-    failed.error = "boom"
+    failed.error = None
     ipc = _StubIPC(failed)
     client = TestClient(_make_app(ipc), raise_server_exceptions=False)
 
     resp = client.get("/v1/adapters")
 
     assert resp.status_code == 500
-    assert resp.json()["detail"] == "boom"
+    assert resp.json()["detail"] == "Internal error"
 
 
 def test_list_adapters_rejected_status_returns_503() -> None:

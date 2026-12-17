@@ -9,13 +9,14 @@ import asyncio
 import time
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import TYPE_CHECKING, Any
 
 from appinfra.log import Logger
-from appinfra.service.errors import ChannelError
 
 from ....schemas.openai import AdapterInfoResponse, FinishReason, Role
 from ..cancel import send_cancel
+from ..errors import IPC_ERRORS, SHUTDOWN_ERRORS, SHUTDOWN_MESSAGE
 from .streaming import (
     create_chat_chunk,
     create_completion_chunk,
@@ -32,8 +33,8 @@ if TYPE_CHECKING:
 def _map_finish_reason(reason: FinishReason | None) -> FinishReason:
     """Map the final chunk's finish reason to the reported one (None -> STOP).
 
-    Failed generations never reach this: their chunk's ``error`` field makes
-    the channel raise ChannelError, reported as an SSE error event.
+    Failed generations never reach this: the engine loop fails them, and the
+    stream raises ResponseError, reported as an SSE error event.
     """
     return reason or FinishReason.STOP
 
@@ -94,8 +95,8 @@ class StreamingGenerator(ABC):
     def _handle_ipc_error(self, e: Exception) -> tuple[str, str]:
         """Handle an IPC failure: log and return error SSE events.
 
-        Covers timeouts and ChannelError, which appinfra's channel raises when
-        the engine side reports a failed request via the chunk's ``error`` field.
+        Covers timeouts, the server shutting down, and ResponseError, raised
+        when the engine side fails the request.
         """
         is_timeout = isinstance(e, TimeoutError)
         self._lg.warning(
@@ -103,7 +104,8 @@ class StreamingGenerator(ABC):
             extra={"request_id": self.request_id, "exception": e},
         )
         code = "timeout" if is_timeout else "error"
-        return format_sse_error(str(e), code=code), format_sse_done()
+        message = SHUTDOWN_MESSAGE if isinstance(e, SHUTDOWN_ERRORS) else str(e)
+        return format_sse_error(message, code=code), format_sse_done()
 
     def _adjust_finish_reason(
         self, finish_reason: FinishReason, completion_tokens: int | None
@@ -118,17 +120,20 @@ class StreamingGenerator(ABC):
 
         final: Any = None
         try:
-            async for chunk in self.ipc.submit_stream(internal_request):
-                if chunk.is_final:
-                    final = chunk
-                    break
-                if chunk.token and (content := self.create_content_chunk(chunk.token)):
-                    yield content
+            # aclosing: a client gone mid-stream frees its reply Chan at once
+            async with aclosing(self.ipc.stream(internal_request)) as chunks:
+                async for chunk in chunks:  # ends after the final chunk
+                    if chunk.is_final:
+                        final = chunk
+                    elif chunk.token and (
+                        content := self.create_content_chunk(chunk.token)
+                    ):
+                        yield content
         except (asyncio.CancelledError, GeneratorExit):
             # Client disconnected: Starlette cancels or closes this stream
             send_cancel(self._lg, self.ipc, internal_request.id)
             raise
-        except (TimeoutError, ChannelError) as e:
+        except IPC_ERRORS as e:
             if isinstance(e, TimeoutError):
                 send_cancel(self._lg, self.ipc, internal_request.id)
             for event in self._handle_ipc_error(e):

@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import hashlib
-import multiprocessing as mp
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,6 +17,7 @@ from ...engines.inflight import RequestAbortedError
 from ...schemas.openai import FinishReason
 from ..adapters import validate_adapter_key
 from .types import (
+    ReplySink,
     Request,
     RequestStatus,
     Response,
@@ -77,7 +77,7 @@ class RequestHandler(ABC):
 
         Subclasses must call super().__init__() to ensure proper initialization.
         """
-        self._response_q: mp.Queue | None = None
+        self._response_q: ReplySink | None = None
         self._lg: Logger | None = None
         self._lora_base_path: Path | None = None
         self._adapter_manager: AdapterManager | None = None
@@ -113,15 +113,15 @@ class RequestHandler(ABC):
         """
         self._lora_base_path = Path(path).expanduser() if path else None
 
-    def set_response_queue(self, response_q: mp.Queue) -> None:
+    def set_response_queue(self, response_q: ReplySink) -> None:
         """
-        Set the response queue for streaming support.
+        Set where replies go, for streaming support.
 
-        This allows handlers to put StreamChunk objects directly on the
-        queue during generation, enabling token-by-token streaming.
+        This allows handlers to put StreamChunk objects directly on it
+        during generation, enabling token-by-token streaming.
 
         Args:
-            response_q: Queue to send responses/chunks to API layer.
+            response_q: Sink that sends responses/chunks to the API layer.
         """
         self._response_q = response_q
 
@@ -582,7 +582,7 @@ class RequestHandler(ABC):
             return failure_response(request.id, e)
 
     def _stream_tokens_to_queue(self, request: Request, stream: Any) -> None:
-        """Stream tokens from generator to response queue."""
+        """Stream tokens from generator to the reply sink."""
         assert self._response_q is not None
         for token in stream:
             chunk = StreamChunk(id=request.id, token=token)

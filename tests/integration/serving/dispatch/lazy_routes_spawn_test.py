@@ -6,7 +6,7 @@
 Py3.14 switched the POSIX default start method from ``fork`` to
 ``forkserver``, which requires everything the parent hands to the FastAPI
 child to pickle cleanly. dispatch/main._build_routes wraps route/router
-factories in ``appinfra.subprocess.Lazy`` so the child imports the
+factories in ``appinfra.runtime.Lazy`` so the child imports the
 factory by qualname and constructs the handler locally — nested closures
 never cross the boundary.
 
@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 
-from appinfra.subprocess import Lazy
+from appinfra.runtime import Lazy
 
 from llm_infer.serving.admin.state import SharedBackendState
 from llm_infer.serving.api.openai.router import OpenAIRouterConfig

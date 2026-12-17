@@ -4,7 +4,7 @@
 """Regression tests for the Py3.14 forkserver pickle boundary.
 
 dispatch/main._build_routes wraps route/router factories in
-appinfra.subprocess.Lazy so the child imports the factory by qualname and
+appinfra.runtime.Lazy so the child imports the factory by qualname and
 constructs it locally — nested closures inside a factory never cross the
 pickle boundary. These tests fail fast if a qualname string in
 _build_routes / _add_lora_routes goes stale (typo, factory rename,
@@ -13,7 +13,7 @@ module move).
 
 from __future__ import annotations
 
-from appinfra.subprocess import Lazy
+from appinfra.runtime import Lazy
 from fastapi import APIRouter
 
 from llm_infer.serving.api.openai.router import OpenAIRouterConfig

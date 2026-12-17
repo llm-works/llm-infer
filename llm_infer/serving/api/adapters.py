@@ -59,8 +59,8 @@ def _get_ipc(request: Request) -> Any:
 
 
 def _get_lg(request: Request) -> Logger:
-    """Get logger from request state (injected by middleware)."""
-    lg: Logger = request.state.lg
+    """Get the server's logger from the app state."""
+    lg: Logger = request.app.state.lg
     return lg
 
 

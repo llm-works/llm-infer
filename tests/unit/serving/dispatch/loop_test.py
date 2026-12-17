@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
+import pickle
 import threading
-from queue import Queue
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -14,6 +15,7 @@ import pytest
 from appinfra.log import Logger
 
 from llm_infer.serving.dispatch.loop import (
+    InboxSink,
     LoopTasks,
     _process_incoming_request,
     run_engine_loop,
@@ -23,18 +25,69 @@ from llm_infer.serving.dispatch.types import (
     Request,
     RequestStatus,
     Response,
+    ResponseError,
+    StreamChunk,
 )
 
 
-def _make_handler(step_returns: list[list[Response]] | None = None) -> Any:
+class _Inbox:
+    """Stand-in for appinfra's Inbox: queued requests, recorded replies."""
+
+    def __init__(self, *requests: Any) -> None:
+        self._requests = list(requests)
+        self.replies: list[tuple[str, Any, bool]] = []
+        self.failures: list[tuple[str, Exception]] = []
+
+    def recv(self, timeout: float | None = None) -> tuple[str, Any]:
+        if not self._requests:
+            threading.Event().wait(timeout)  # the loop's poll, as the Inbox waits
+            raise TimeoutError
+        request = self._requests.pop(0)
+        return request.id, request
+
+    def reply(self, key: str, value: Any, *, final: bool = True) -> bool:
+        self.replies.append((key, value, final))
+        return True
+
+    def fail(self, key: str, error: Exception) -> bool:
+        self.failures.append((key, error))
+        return True
+
+
+def _make_handler() -> Any:
     """Create a mock handler with submit/step/setters."""
     handler = MagicMock()
-    if step_returns is not None:
-        handler.step.side_effect = step_returns
-    else:
-        handler.step.return_value = []
+    handler.step.return_value = []
     handler.submit.return_value = True
     return handler
+
+
+def _steps(shutdown: threading.Event, *steps: Callable[[], list[Any]]) -> Any:
+    """A step side effect running *steps* in turn, then setting shutdown."""
+    remaining = list(steps)
+
+    def step() -> list[Any]:
+        if not remaining:
+            shutdown.set()
+            return []
+        return remaining.pop(0)()
+
+    return step
+
+
+def _run(handler: Any, inbox: _Inbox, shutdown: threading.Event) -> None:
+    run_engine_loop(
+        MagicMock(spec=Logger),
+        handler,
+        inbox,  # type: ignore[arg-type]
+        shutdown,
+        LoopTasks(),
+        poll_timeout=0.001,
+    )
+
+
+def _request(request_id: str = "r1") -> Request:
+    return Request(id=request_id, prompt="hi", max_tokens=100)
 
 
 # ---------------------------------------------------------------------------
@@ -45,11 +98,62 @@ def _make_handler(step_returns: list[list[Response]] | None = None) -> Any:
 def test_process_incoming_request_calls_chain() -> None:
     handler = MagicMock()
     request = MagicMock()
-    response_q = MagicMock()
+    replies = MagicMock()
     chain = MagicMock()
 
-    _process_incoming_request(handler, request, response_q, chain)
-    chain.process.assert_called_once_with(request, handler, response_q)
+    _process_incoming_request(handler, request, replies, chain)
+    chain.process.assert_called_once_with(request, handler, replies)
+
+
+# ---------------------------------------------------------------------------
+# InboxSink: the handler's replies onto the inbox
+# ---------------------------------------------------------------------------
+
+
+class TestInboxSink:
+    def test_a_response_is_its_request_final_reply(self) -> None:
+        inbox = _Inbox()
+        done = Response(id="r1", status=RequestStatus.COMPLETED, result="ok")
+
+        InboxSink(inbox).put(done)  # type: ignore[arg-type]
+
+        assert inbox.replies == [("r1", done, True)]
+
+    def test_a_chunk_ends_its_stream_only_when_final(self) -> None:
+        inbox = _Inbox()
+        token = StreamChunk(id="r1", token="a")
+        last = StreamChunk(id="r1", token="", is_final=True)
+
+        sink = InboxSink(inbox)  # type: ignore[arg-type]
+        sink.put(token)
+        sink.put(last)
+
+        assert inbox.replies == [("r1", token, False), ("r1", last, True)]
+
+    def test_a_reply_with_an_error_fails_its_request(self) -> None:
+        inbox = _Inbox()
+        failed = StreamChunk(id="r1", token="", is_final=True, error="boom")
+
+        InboxSink(inbox).put(failed)  # type: ignore[arg-type]
+
+        assert inbox.replies == []
+        [(key, error)] = inbox.failures
+        assert key == "r1"
+        assert isinstance(error, ResponseError)
+        assert error.response is failed
+
+
+def test_response_error_survives_pickling() -> None:
+    """inbox.fail() pickles the error to raise it in the HTTP subprocess."""
+    failed = Response(
+        id="r1", status=RequestStatus.FAILED, error="too long", http_status=400
+    )
+
+    error = pickle.loads(pickle.dumps(ResponseError(failed)))
+
+    assert isinstance(error, ResponseError)
+    assert error.response == failed
+    assert str(error) == "Request failed: too long"
 
 
 # ---------------------------------------------------------------------------
@@ -62,114 +166,42 @@ class TestRunEngineLoop:
         """Loop exits immediately if shutdown is already set."""
         lg = MagicMock(spec=Logger)
         handler = _make_handler()
-        request_q: Queue = Queue()
-        response_q: Queue = Queue()
         shutdown = threading.Event()
         shutdown.set()
 
-        run_engine_loop(lg, handler, request_q, response_q, shutdown, LoopTasks())
-        # Setters were called once
-        handler.set_response_queue.assert_called_once_with(response_q)
+        run_engine_loop(lg, handler, _Inbox(), shutdown, LoopTasks())  # type: ignore[arg-type]
+
+        assert isinstance(handler.set_response_queue.call_args.args[0], InboxSink)
         handler.set_logger.assert_called_once_with(lg)
 
-    def test_processes_request_then_shuts_down(self) -> None:
-        """Submit a request, then shut down."""
-        lg = MagicMock(spec=Logger)
+    def test_a_request_is_processed(self) -> None:
         handler = _make_handler()
-        request_q: Queue = Queue()
-        response_q: Queue = Queue()
         shutdown = threading.Event()
+        handler.step.side_effect = _steps(shutdown)
 
-        request = Request(id="r1", prompt="hi", max_tokens=100)
-        request_q.put(request)
+        _run(handler, _Inbox(_request()), shutdown)
 
-        # Set up handler.step() to also signal shutdown after first call
-        call_count = [0]
+        handler.submit.assert_called()  # InferenceProcessor took it
 
-        def step_side_effect() -> list[Response]:
-            call_count[0] += 1
-            if call_count[0] >= 1:
-                shutdown.set()
-            return []
-
-        handler.step.side_effect = step_side_effect
-
-        run_engine_loop(
-            lg,
-            handler,
-            request_q,
-            response_q,
-            shutdown,
-            LoopTasks(),
-            poll_timeout=0.001,
-        )
-        # Submit was called by InferenceProcessor (request flowed through chain)
-        handler.submit.assert_called()
-
-    def test_emits_responses_from_handler_step(self) -> None:
-        """Responses returned by handler.step() are queued for delivery."""
-        lg = MagicMock(spec=Logger)
-        handler = MagicMock()
-        request_q: Queue = Queue()
-        response_q: Queue = Queue()
-        shutdown = threading.Event()
-
-        # First step returns a response, then signal shutdown
-        first_response = Response(id="r1", status=RequestStatus.COMPLETED, result="ok")
-        call_count = [0]
-
-        def step_side_effect() -> list[Response]:
-            call_count[0] += 1
-            if call_count[0] == 1:
-                return [first_response]
-            shutdown.set()
-            return []
-
-        handler.step.side_effect = step_side_effect
-
-        run_engine_loop(
-            lg,
-            handler,
-            request_q,
-            response_q,
-            shutdown,
-            LoopTasks(),
-            poll_timeout=0.001,
-        )
-
-        # Response was put on queue
-        item = response_q.get_nowait()
-        assert item is first_response
-
-    def test_empty_queue_does_not_block(self) -> None:
-        """Empty queue with poll_timeout doesn't crash."""
-        lg = MagicMock(spec=Logger)
+    def test_step_responses_reach_the_inbox(self) -> None:
         handler = _make_handler()
-        request_q: Queue = Queue()
-        response_q: Queue = Queue()
+        inbox = _Inbox(_request())
         shutdown = threading.Event()
+        done = Response(id="r1", status=RequestStatus.COMPLETED, result="ok")
+        handler.step.side_effect = _steps(shutdown, lambda: [done])
 
-        # Trigger shutdown after a few iterations
-        call_count = [0]
+        _run(handler, inbox, shutdown)
 
-        def step_side_effect() -> list[Response]:
-            call_count[0] += 1
-            if call_count[0] >= 3:
-                shutdown.set()
-            return []
+        assert inbox.replies == [("r1", done, True)]
 
-        handler.step.side_effect = step_side_effect
+    def test_no_request_does_not_block(self) -> None:
+        handler = _make_handler()
+        shutdown = threading.Event()
+        handler.step.side_effect = _steps(shutdown, list, list)
 
-        run_engine_loop(
-            lg,
-            handler,
-            request_q,
-            response_q,
-            shutdown,
-            LoopTasks(),
-            poll_timeout=0.001,
-        )
-        assert call_count[0] >= 3
+        _run(handler, _Inbox(), shutdown)
+
+        assert handler.step.call_count == 3
 
 
 # ---------------------------------------------------------------------------
@@ -180,14 +212,9 @@ class TestRunEngineLoop:
 @pytest.mark.integration
 def test_run_engine_loop_async_starts_thread() -> None:
     lg = MagicMock(spec=Logger)
-    handler = _make_handler()
-    request_q: Queue = Queue()
-    response_q: Queue = Queue()
     shutdown = threading.Event()
 
-    thread = run_engine_loop_async(
-        lg, handler, request_q, response_q, shutdown, LoopTasks()
-    )
+    thread = run_engine_loop_async(lg, _make_handler(), _Inbox(), shutdown, LoopTasks())  # type: ignore[arg-type]
     assert isinstance(thread, threading.Thread)
     assert thread.is_alive()
     assert thread.daemon is True
@@ -207,9 +234,7 @@ def test_loop_runs_tasks_on_its_thread() -> None:
     lg = MagicMock(spec=Logger)
     shutdown = threading.Event()
     tasks = LoopTasks()
-    thread = run_engine_loop_async(
-        lg, _make_handler(), Queue(), Queue(), shutdown, tasks
-    )
+    thread = run_engine_loop_async(lg, _make_handler(), _Inbox(), shutdown, tasks)  # type: ignore[arg-type]
     try:
         ran_on = tasks.call(threading.current_thread, timeout=2)
         assert ran_on is thread

@@ -22,7 +22,7 @@ class SequentialHandler(RequestHandler):
     - Low throughput (no parallelism)
     - No memory pressure from queuing
     - Never rejects (infinite queue)
-    - Supports streaming via response queue
+    - Supports streaming via the reply sink
 
     Use for: debugging, development, single-user deployments.
     """

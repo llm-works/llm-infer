@@ -11,7 +11,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from appinfra.log import Logger
-from appinfra.service.errors import ChannelError, ChannelTimeoutError
+from appinfra.runtime import ChanClosedError, StoppedError
 
 from llm_infer.response.parsers.think import ThinkTagNormalizer
 from llm_infer.schemas.openai import FinishReason
@@ -26,6 +26,7 @@ from llm_infer.serving.dispatch.types import (
 )
 from llm_infer.serving.dispatch.types import (
     ResponseAdapterInfo,
+    ResponseError,
     StreamChunk,
 )
 
@@ -82,7 +83,7 @@ class _StubIPC:
         self.chunks = chunks or []
         self.raise_exc = raise_exc
 
-    def submit_stream(self, request: Any) -> Any:
+    def stream(self, request: Any, timeout: float | None = None) -> Any:
         chunks = self.chunks
         raise_exc = self.raise_exc
 
@@ -167,19 +168,29 @@ class TestChatStreamingGenerator:
         gen = self._make(raise_exc=TimeoutError("ipc timeout"))
         result = asyncio.run(_collect(gen.stream(_request())))
         # Header chunk + error event + [DONE]
-        assert "timeout" in result[-2]
-        assert "[DONE]" in result[-1]
-
-    def test_channel_timeout_emits_timeout_event(self) -> None:
-        gen = self._make(raise_exc=ChannelTimeoutError("no chunk in 30s"))
-        result = asyncio.run(_collect(gen.stream(_request())))
         error = json.loads(result[-2].removeprefix("data: ").strip())["error"]
         assert error["code"] == "timeout"
         assert "[DONE]" in result[-1]
 
+    def test_closed_channel_emits_error_event(self) -> None:
+        gen = self._make(raise_exc=ChanClosedError("closed"))
+        result = asyncio.run(_collect(gen.stream(_request())))
+        error = json.loads(result[-2].removeprefix("data: ").strip())["error"]
+        assert error["code"] == "error"
+        assert "[DONE]" in result[-1]
+
+    def test_a_stream_stopped_by_server_shutdown_emits_error_event(self) -> None:
+        gen = self._make(raise_exc=StoppedError("stopped"))
+        result = asyncio.run(_collect(gen.stream(_request())))
+        error = json.loads(result[-2].removeprefix("data: ").strip())["error"]
+        assert error["code"] == "error"
+        assert error["message"] == "Server shutting down"  # as blocking requests get
+        assert "[DONE]" in result[-1]
+
     def test_failed_generation_emits_error_event(self) -> None:
-        """A chunk with ``error`` set makes the channel raise ChannelError."""
-        gen = self._make(raise_exc=ChannelError("Request failed: bad adapter"))
+        """A failed request is reported as an SSE error event."""
+        failed = StreamChunk(id="r1", token="", is_final=True, error="bad adapter")
+        gen = self._make(raise_exc=ResponseError(failed))  # as the engine loop fails it
         result = asyncio.run(_collect(gen.stream(_request())))
         error = json.loads(result[-2].removeprefix("data: ").strip())["error"]
         assert error["code"] == "error"
