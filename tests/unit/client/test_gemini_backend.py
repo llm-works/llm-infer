@@ -76,7 +76,7 @@ class TestGeminiBackendThinkingNormalization:
         backend.close()
 
     def test_field_wins_over_extra_reasoning_effort(self, mock_lg: Logger) -> None:
-        """`reasoning_effort` is reserved: `extra` cannot override it."""
+        """A set `reasoning_effort` wins over a copy in `extra`."""
         backend = GeminiBackend(mock_lg, "gemini")
         messages = [{"role": "user", "content": "Hi"}]
         request = ChatRequest(
