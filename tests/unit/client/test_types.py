@@ -3,13 +3,23 @@
 
 """Unit tests for client types."""
 
-from llm_infer.client import ChatResponse
+import pytest
+
+from llm_infer.client import ChatRequest, ChatResponse
 from llm_infer.schemas.openai import (
     ChatCompletionUsage,
     FinishReason,
     FunctionCall,
     ToolCall,
 )
+
+
+@pytest.mark.parametrize(
+    ("effort", "on"),
+    [(None, False), ("none", False), ("minimal", True), ("high", True)],
+)
+def test_chat_request_reasoning_on(effort: str | None, on: bool) -> None:
+    assert ChatRequest(messages=[], reasoning_effort=effort).reasoning_on is on  # type: ignore[arg-type]
 
 
 class TestChatResponse:
@@ -22,7 +32,7 @@ class TestChatResponse:
         assert resp.usage is None
         assert resp.finish_reason is None
         assert resp.model is None
-        assert resp.thinking is None
+        assert resp.reasoning is None
         assert resp.tool_calls is None
 
     def test_creates_with_all_fields(self) -> None:
@@ -42,7 +52,7 @@ class TestChatResponse:
             usage=usage,
             finish_reason=FinishReason.STOP,
             model="gpt-4",
-            thinking="I should greet the user",
+            reasoning="I should greet the user",
             tool_calls=tool_calls,
         )
         assert resp.content == "Hello"
@@ -50,7 +60,7 @@ class TestChatResponse:
         assert resp.usage.total_tokens == 30
         assert resp.finish_reason == FinishReason.STOP
         assert resp.model == "gpt-4"
-        assert resp.thinking == "I should greet the user"
+        assert resp.reasoning == "I should greet the user"
         assert resp.tool_calls is not None
         assert len(resp.tool_calls) == 1
         assert resp.tool_calls[0].function.name == "get_weather"

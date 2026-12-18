@@ -16,6 +16,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, Self
 
+from ..schemas.openai import ReasoningEffort
 from .types import ChatResponse, ChatStream, ChatStreamSync
 
 
@@ -61,7 +62,7 @@ class ChatClient(ABC):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         **kwargs: Any,
     ) -> ChatResponse:
@@ -75,12 +76,12 @@ class ChatClient(ABC):
             max_tokens: Maximum tokens to generate.
             tools: Tool definitions for function calling.
             tool_choice: Control tool use.
-            think: Enable thinking mode.
+            reasoning_effort: Reasoning level; "none" turns reasoning off.
             adapter: LoRA adapter name (OpenAI-compatible only).
             **kwargs: Additional backend-specific parameters.
 
         Returns:
-            ChatResponse with content, usage, thinking, tool_calls, etc.
+            ChatResponse with content, usage, reasoning, tool_calls, etc.
         """
         ...
 
@@ -94,7 +95,7 @@ class ChatClient(ABC):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         **kwargs: Any,
     ) -> ChatStreamSync:
@@ -111,7 +112,7 @@ class ChatClient(ABC):
             max_tokens: Maximum tokens to generate.
             tools: Tool definitions for function calling.
             tool_choice: Control tool use.
-            think: Enable thinking mode.
+            reasoning_effort: Reasoning level; "none" turns reasoning off.
             adapter: LoRA adapter name (OpenAI-compatible only).
             **kwargs: Additional backend-specific parameters.
 
@@ -134,7 +135,7 @@ class ChatClient(ABC):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         **kwargs: Any,
     ) -> ChatResponse:
@@ -148,12 +149,12 @@ class ChatClient(ABC):
             max_tokens: Maximum tokens to generate.
             tools: Tool definitions for function calling.
             tool_choice: Control tool use.
-            think: Enable thinking mode.
+            reasoning_effort: Reasoning level; "none" turns reasoning off.
             adapter: LoRA adapter name (OpenAI-compatible only).
             **kwargs: Additional backend-specific parameters.
 
         Returns:
-            ChatResponse with content, usage, thinking, tool_calls, etc.
+            ChatResponse with content, usage, reasoning, tool_calls, etc.
         """
         ...
 
@@ -167,7 +168,7 @@ class ChatClient(ABC):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         **kwargs: Any,
     ) -> ChatStream:
@@ -184,7 +185,7 @@ class ChatClient(ABC):
             max_tokens: Maximum tokens to generate.
             tools: Tool definitions for function calling.
             tool_choice: Control tool use.
-            think: Enable thinking mode.
+            reasoning_effort: Reasoning level; "none" turns reasoning off.
             adapter: LoRA adapter name (OpenAI-compatible only).
             **kwargs: Additional backend-specific parameters.
 

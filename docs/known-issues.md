@@ -4,7 +4,7 @@ Operational and runtime issues with workarounds.
 
 ---
 
-## Qwen 3.5: `think: true` doesn't separate reasoning from content
+## Qwen 3.5: reasoning on doesn't separate reasoning from content
 
 **Status:** Open (vLLM limitation)
 **Affected:** Qwen 3.5 models via vllm-server engine
@@ -12,9 +12,10 @@ Operational and runtime issues with workarounds.
 
 ### Problem
 
-When `think: true` is requested, the model does produce reasoning (396 tokens vs 32 without
-thinking), but vLLM returns `reasoning_content: ""` — the reasoning is not extracted into a
-separate field. It either stays in `content` or is consumed internally.
+When reasoning is requested (`reasoning_effort` other than `none`), the model does produce
+reasoning (396 tokens vs 32 without thinking), but vLLM returns `reasoning_content: ""` — the
+reasoning is not extracted into a separate field. It either stays in `content` or is consumed
+internally.
 
 ### Root Cause
 
@@ -28,11 +29,11 @@ Related: https://github.com/vllm-project/vllm/issues/38894
 
 ### Impact
 
-- **`think: false` (default):** Works correctly. No thinking, clean responses.
-- **`think: true`:** Model thinks (uses more tokens) but the `thinking` field in the response is
+- **Reasoning off (default):** Works correctly. No thinking, clean responses.
+- **Reasoning on:** Model thinks (uses more tokens) but the `reasoning` field in the response is
   empty. The answer in `content` is still correct.
 
-Prod workloads (tool calling, summarization, ratings) do not use `think: true`, so no prod impact.
+Prod workloads (tool calling, summarization, ratings) do not turn reasoning on, so no prod impact.
 
 ### Workaround
 

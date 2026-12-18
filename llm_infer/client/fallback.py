@@ -46,6 +46,7 @@ from typing import Any, Self
 
 from appinfra.log import Logger
 
+from ..schemas.openai import ReasoningEffort
 from .base import ChatClient
 from .client import LLMClient
 from .errors import BackendError, ConfigError
@@ -315,7 +316,7 @@ class FallbackClient(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         **kwargs: Any,
@@ -329,7 +330,7 @@ class FallbackClient(ChatClient):
             max_tokens=max_tokens,
             tools=tools,
             tool_choice=tool_choice,
-            think=think,
+            reasoning_effort=reasoning_effort,
             adapter=adapter,  # cq: keep - the chat parameters are forwarded explicitly
             context=context,
             extra=kwargs or None,
@@ -368,7 +369,7 @@ class FallbackClient(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         **kwargs: Any,
@@ -382,7 +383,7 @@ class FallbackClient(ChatClient):
             max_tokens=max_tokens,
             tools=tools,
             tool_choice=tool_choice,
-            think=think,
+            reasoning_effort=reasoning_effort,
             adapter=adapter,
             context=context,
             extra=kwargs or None,
@@ -432,7 +433,7 @@ class FallbackClient(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         **kwargs: Any,
@@ -446,7 +447,7 @@ class FallbackClient(ChatClient):
             max_tokens=max_tokens,
             tools=tools,
             tool_choice=tool_choice,
-            think=think,
+            reasoning_effort=reasoning_effort,
             adapter=adapter,
             context=context,
             extra=kwargs or None,
@@ -485,7 +486,7 @@ class FallbackClient(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         **kwargs: Any,
@@ -499,7 +500,7 @@ class FallbackClient(ChatClient):
             max_tokens=max_tokens,
             tools=tools,
             tool_choice=tool_choice,
-            think=think,
+            reasoning_effort=reasoning_effort,
             adapter=adapter,
             context=context,
             extra=kwargs or None,

@@ -278,6 +278,25 @@ class TestExecuteAsyncErrors:
 # ---------------------------------------------------------------------------
 
 
+class TestParseChatResponseReasoning:
+    @pytest.mark.parametrize(
+        ("message", "expected"),
+        [
+            ({"content": "4", "reasoning": "2+2"}, "2+2"),
+            ({"content": "4", "reasoning_content": "2+2"}, "2+2"),
+            ({"content": "4", "thinking": "2+2"}, None),
+            ({"content": "4"}, None),
+        ],
+    )
+    def test_reads_the_standard_field_then_reasoning_content(
+        self, mock_lg: Logger, message: dict[str, Any], expected: str | None
+    ) -> None:
+        backend = _backend(mock_lg)
+        data = {"choices": [{"message": message, "finish_reason": "stop"}]}
+        assert backend._parse_chat_response(data, "m").reasoning == expected
+        backend.close()
+
+
 class TestParseSseLine:
     def test_empty_line(self, mock_lg: Logger) -> None:
         backend = _backend(mock_lg)
@@ -323,7 +342,7 @@ class TestStreamState:
         state = _StreamState()
         resp = state.to_response("model")
         assert resp.content == ""
-        assert resp.thinking is None
+        assert resp.reasoning is None
         assert resp.tool_calls is None
 
     def test_content_chunks(self) -> None:
@@ -335,12 +354,24 @@ class TestStreamState:
         resp = state.to_response("m")
         assert resp.content == "hello world"
 
-    def test_thinking_chunks(self) -> None:
+    def test_reasoning_chunks(self) -> None:
         state = _StreamState()
-        token = state.process_chunk({"choices": [{"delta": {"thinking": "reasoning"}}]})
+        token = state.process_chunk({"choices": [{"delta": {"reasoning": "2+2, "}}]})
         assert token is None
+        state.process_chunk({"choices": [{"delta": {"reasoning": "easy"}}]})
         resp = state.to_response("m")
-        assert resp.thinking == "reasoning"
+        assert resp.reasoning == "2+2, easy"
+
+    def test_reasoning_content_chunks_from_older_backends(self) -> None:
+        """vLLM before its rename, and others, stream `reasoning_content`."""
+        state = _StreamState()
+        state.process_chunk({"choices": [{"delta": {"reasoning_content": "hmm"}}]})
+        assert state.to_response("m").reasoning == "hmm"
+
+    def test_thinking_chunks_are_not_read(self) -> None:
+        state = _StreamState()
+        state.process_chunk({"choices": [{"delta": {"thinking": "old"}}]})
+        assert state.to_response("m").reasoning is None
 
     def test_finish_reason(self) -> None:
         state = _StreamState()

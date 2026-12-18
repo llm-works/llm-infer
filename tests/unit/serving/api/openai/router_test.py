@@ -18,11 +18,10 @@ from llm_infer.serving.api.openai.router import (
     _build_embedding_response,
     _convert_tool_calls,
     _create_model_info,
-    _create_normalizer,
+    _create_separator,
     _determine_chat_finish_reason,
     _extract_and_separate_thinking,
     _get_think_tags,
-    _normalize_response,
     _with_fallback_headers,
 )
 from llm_infer.serving.dispatch.types import (
@@ -75,34 +74,30 @@ def test_build_completion_usage_none_tokens() -> None:
 
 
 # ---------------------------------------------------------------------------
-# _create_normalizer / _normalize_response / _get_think_tags
+# _create_separator / _get_think_tags
 # ---------------------------------------------------------------------------
 
 
-class TestNormalizer:
+class TestSeparator:
     def test_no_model_config(self) -> None:
-        assert _create_normalizer(True, None) is None
+        assert _create_separator(True, None) is None
 
     def test_think_disabled(self) -> None:
         cfg = MagicMock()
         cfg.think.default = False
         cfg.think.tags_open = ["<think>"]
         cfg.think.tags_close = ["</think>"]
-        assert _create_normalizer(False, cfg) is None
+        assert _create_separator(False, cfg) is None
 
-    def test_think_enabled(self) -> None:
+    def test_think_enabled_uses_the_model_tags(self) -> None:
         cfg = MagicMock()
         cfg.think.default = True
-        cfg.think.tags_open = ["<think>", "<thinking>"]
-        cfg.think.tags_close = ["</think>", "</thinking>"]
-        n = _create_normalizer(True, cfg)
-        assert n is not None
-
-    def test_normalize_response_empty(self) -> None:
-        assert _normalize_response("", True, None) == ""
-
-    def test_normalize_response_no_normalizer(self) -> None:
-        assert _normalize_response("text", True, None) == "text"
+        cfg.think.tags_open = ["<reason>"]
+        cfg.think.tags_close = ["</reason>"]
+        separator = _create_separator(True, cfg)
+        assert separator is not None
+        # the last tag-length of text is held back until the next token
+        assert separator.process("<reason>r</reason>answer and more") == ("r", "answer")
 
     def test_get_think_tags_default(self) -> None:
         open_tags, close_tags = _get_think_tags(None)
@@ -189,6 +184,14 @@ def test_build_chat_response() -> None:
     chat = _build_chat_response("r1", "model", "hello", None, "stop", response)
     assert chat.id == "r1"
     assert chat.choices[0].message.content == "hello"
+
+
+def test_build_chat_response_puts_reasoning_in_the_standard_field() -> None:
+    response = _completed_response(prompt_tokens=10, completion_tokens=5)
+    chat = _build_chat_response("r1", "model", "4", "2+2, easy", "stop", response)
+    message = chat.choices[0].message.model_dump()
+    assert message["reasoning"] == "2+2, easy"
+    assert "thinking" not in message
 
 
 # ---------------------------------------------------------------------------

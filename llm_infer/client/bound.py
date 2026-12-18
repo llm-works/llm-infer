@@ -18,6 +18,7 @@ from __future__ import annotations
 from enum import Enum, auto
 from typing import Any, Self
 
+from ..schemas.openai import ReasoningEffort
 from .base import ChatClient
 from .types import ChatResponse, ChatStream, ChatStreamSync
 
@@ -87,7 +88,7 @@ class BoundChatClient(ChatClient):
         max_tokens: int | None | _Unset,
         tools: list[dict[str, Any]] | None | _Unset,
         tool_choice: str | dict[str, Any] | None | _Unset,
-        think: bool | None | _Unset,
+        reasoning_effort: ReasoningEffort | None | _Unset,
         adapter: str | None | _Unset,
         **kwargs: Any,
     ) -> dict[str, Any]:
@@ -99,7 +100,7 @@ class BoundChatClient(ChatClient):
             "max_tokens": max_tokens,
             "tools": tools,
             "tool_choice": tool_choice,
-            "think": think,
+            "reasoning_effort": reasoning_effort,
             "adapter": adapter,
         }
         return {
@@ -118,7 +119,7 @@ class BoundChatClient(ChatClient):
         max_tokens: int | None | _Unset = _UNSET,
         tools: list[dict[str, Any]] | None | _Unset = _UNSET,
         tool_choice: str | dict[str, Any] | None | _Unset = _UNSET,
-        think: bool | None | _Unset = _UNSET,
+        reasoning_effort: ReasoningEffort | None | _Unset = _UNSET,
         adapter: str | None | _Unset = _UNSET,
         **kwargs: Any,
     ) -> ChatResponse:
@@ -131,7 +132,7 @@ class BoundChatClient(ChatClient):
             max_tokens,
             tools,
             tool_choice,
-            think,
+            reasoning_effort,
             adapter,
             **kwargs,
         )
@@ -146,7 +147,7 @@ class BoundChatClient(ChatClient):
         max_tokens: int | None | _Unset = _UNSET,
         tools: list[dict[str, Any]] | None | _Unset = _UNSET,
         tool_choice: str | dict[str, Any] | None | _Unset = _UNSET,
-        think: bool | None | _Unset = _UNSET,
+        reasoning_effort: ReasoningEffort | None | _Unset = _UNSET,
         adapter: str | None | _Unset = _UNSET,
         **kwargs: Any,
     ) -> ChatStreamSync:
@@ -159,7 +160,7 @@ class BoundChatClient(ChatClient):
             max_tokens,
             tools,
             tool_choice,
-            think,
+            reasoning_effort,
             adapter,
             **kwargs,
         )
@@ -174,7 +175,7 @@ class BoundChatClient(ChatClient):
         max_tokens: int | None | _Unset = _UNSET,
         tools: list[dict[str, Any]] | None | _Unset = _UNSET,
         tool_choice: str | dict[str, Any] | None | _Unset = _UNSET,
-        think: bool | None | _Unset = _UNSET,
+        reasoning_effort: ReasoningEffort | None | _Unset = _UNSET,
         adapter: str | None | _Unset = _UNSET,
         **kwargs: Any,
     ) -> ChatResponse:
@@ -187,7 +188,7 @@ class BoundChatClient(ChatClient):
             max_tokens,
             tools,
             tool_choice,
-            think,
+            reasoning_effort,
             adapter,
             **kwargs,
         )
@@ -202,7 +203,7 @@ class BoundChatClient(ChatClient):
         max_tokens: int | None | _Unset = _UNSET,
         tools: list[dict[str, Any]] | None | _Unset = _UNSET,
         tool_choice: str | dict[str, Any] | None | _Unset = _UNSET,
-        think: bool | None | _Unset = _UNSET,
+        reasoning_effort: ReasoningEffort | None | _Unset = _UNSET,
         adapter: str | None | _Unset = _UNSET,
         **kwargs: Any,
     ) -> ChatStream:
@@ -215,7 +216,7 @@ class BoundChatClient(ChatClient):
             max_tokens,
             tools,
             tool_choice,
-            think,
+            reasoning_effort,
             adapter,
             **kwargs,
         )

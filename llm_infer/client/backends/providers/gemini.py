@@ -5,7 +5,7 @@
 
 This backend extends OpenAICompatibleBackend with Gemini-specific normalization:
 - Thinking is disabled by default (matching other providers)
-- The `think` flag enables thinking via `reasoning_effort`
+- `reasoning_effort: "none"` maps to what each surface accepts for off
 - Optional Vertex AI Priority service tier
 
 Gemini 2.5 models have thinking enabled by default, with thinking tokens counting
@@ -38,8 +38,7 @@ class GeminiBackend(OpenAICompatibleBackend):
 
     Normalizes Gemini behavior to match other providers:
     - Thinking disabled by default (reasoning_effort: "none")
-    - think=True enables thinking (reasoning_effort: "medium")
-    - Explicit reasoning_effort overrides both
+    - Any other reasoning_effort level is sent as given
 
     Optional Vertex AI Priority service tier (``service_tier="priority"``)
     adds the ``X-Vertex-AI-LLM-Shared-Request-Type: priority`` header on
@@ -93,36 +92,23 @@ class GeminiBackend(OpenAICompatibleBackend):
     ) -> dict[str, Any]:
         """Build payload with Gemini-specific normalization."""
         payload = super()._build_payload(request, messages, stream)
-        self._normalize_thinking(payload, request)
+        self._normalize_thinking(payload)
         if self._service_tier == "priority":
             payload.setdefault("service_tier", "priority")
         return payload
 
-    def _normalize_thinking(
-        self, payload: dict[str, Any], request: ChatRequest
-    ) -> None:
+    def _normalize_thinking(self, payload: dict[str, Any]) -> None:
         """Normalize thinking behavior to match other providers.
 
-        Gemini 2.5 has thinking enabled by default. We disable it unless
-        explicitly requested via think=True or reasoning_effort.
-
-        Also removes the `think` field since Gemini uses `reasoning_effort` instead.
+        Gemini 2.5 has thinking enabled by default. We disable it unless a
+        reasoning level other than ``"none"`` was asked for.
 
         AI Studio accepts ``reasoning_effort: "none"`` to fully disable thinking.
         Vertex AI's OpenAI-compat surface only accepts ``{high, low, medium,
         minimal}`` and rejects ``"none"`` with HTTP 400; we map to ``"minimal"``
         there — the smallest available budget, not strictly zero.
         """
-        # Remove think field - Gemini uses reasoning_effort instead
-        payload.pop("think", None)
-
-        # Don't override if user explicitly set reasoning_effort
-        if "reasoning_effort" in payload:
-            return
-
-        if request.think:
-            payload["reasoning_effort"] = "medium"
-        else:
+        if payload.get("reasoning_effort") in (None, "none"):
             payload["reasoning_effort"] = self._disabled_reasoning_effort()
 
     def _disabled_reasoning_effort(self) -> str:

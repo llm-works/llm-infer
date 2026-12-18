@@ -14,7 +14,7 @@ from appinfra.log import Logger
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from ....response.parsers.think import ThinkTagNormalizer, extract_thinking
+from ....response.parsers.think import ThinkStreamSeparator, extract_thinking
 from ....schemas.openai import (
     AdapterInfoResponse,
     ChatCompletionChoice,
@@ -64,29 +64,16 @@ def _build_completion_usage(response: Any) -> ChatCompletionUsage:
     )
 
 
-def _create_normalizer(
+def _create_separator(
     think: bool | None, model_config: ModelConfig | None
-) -> ThinkTagNormalizer | None:
-    """Create tag normalizer if think mode is active."""
+) -> ThinkStreamSeparator | None:
+    """Create the stream's reasoning separator if reasoning is on."""
     if not model_config:
         return None
-    effective_think = resolve_think_mode(think, model_config)
-    if not effective_think:
+    if not resolve_think_mode(think, model_config):
         return None
     think_config = model_config.think
-    return ThinkTagNormalizer(think_config.tags_open, think_config.tags_close)
-
-
-def _normalize_response(
-    text: str, think: bool | None, model_config: ModelConfig | None
-) -> str:
-    """Normalize think tags in response text if think mode is active."""
-    if not text:
-        return text
-    normalizer = _create_normalizer(think, model_config)
-    if not normalizer:
-        return text
-    return normalizer.process(text) + normalizer.flush()
+    return ThinkStreamSeparator(think_config.tags_open, think_config.tags_close)
 
 
 def _get_think_tags(
@@ -101,23 +88,15 @@ def _get_think_tags(
 def _extract_and_separate_thinking(
     text: str, think: bool | None, model_config: ModelConfig | None
 ) -> tuple[str | None, str]:
-    """Extract thinking content and separate from main content.
+    """Separate reasoning from the main content.
 
-    Returns (thinking, content) where thinking is None if think mode is inactive
-    or no think blocks were found.
+    Returns (reasoning, content); reasoning is None when reasoning is off or the
+    text has no reasoning block.
     """
-    if not text:
+    if not text or not resolve_think_mode(think, model_config):
         return None, text
-
-    # Check if think mode is active
-    effective_think = resolve_think_mode(think, model_config)
-    if not effective_think:
-        return None, text
-
-    # First normalize tags, then extract
-    normalized = _normalize_response(text, think, model_config)
     open_tags, close_tags = _get_think_tags(model_config)
-    return extract_thinking(normalized, open_tags, close_tags)
+    return extract_thinking(text, open_tags, close_tags)
 
 
 def _convert_tool_calls(
@@ -151,7 +130,7 @@ def _build_chat_response(
     request_id: str,
     model_name: str,
     content: str | None,
-    thinking: str | None,
+    reasoning: str | None,
     finish_reason: FinishReason,
     response: Any,
     tool_calls: list[ToolCall] | None = None,
@@ -167,7 +146,7 @@ def _build_chat_response(
                 message=ChatMessage(
                     role=Role.ASSISTANT,
                     content=content,
-                    thinking=thinking,
+                    reasoning=reasoning,
                     tool_calls=tool_calls,
                     tool_call_id=None,
                 ),
@@ -253,8 +232,8 @@ async def _handle_chat_non_streaming(
         return response
     raise_for_error_status(response)
 
-    thinking, content = _extract_and_separate_thinking(
-        response.result or "", body.think, model_config
+    reasoning, content = _extract_and_separate_thinking(
+        response.result or "", body.reasoning_requested, model_config
     )
     tool_calls = _convert_tool_calls(getattr(response, "tool_calls", None))
     has_tool_calls = bool(tool_calls)
@@ -264,7 +243,7 @@ async def _handle_chat_non_streaming(
         request_id,
         model_name,
         content or None,
-        thinking,
+        reasoning,
         finish_reason,
         response,
         tool_calls,
@@ -353,9 +332,9 @@ def _handle_chat_streaming(
 ) -> StreamingResponse:
     """Handle streaming chat completion request."""
     internal_request = chat_request_to_internal(body, request_id, model_config)
-    normalizer = _create_normalizer(body.think, model_config)
+    separator = _create_separator(body.reasoning_requested, model_config)
     generator = ChatStreamingGenerator(
-        lg, request_id, model_name, ipc, normalizer, effective_max_tokens(body)
+        lg, request_id, model_name, ipc, separator, effective_max_tokens(body)
     )
     return StreamingResponse(
         generator.stream(internal_request),

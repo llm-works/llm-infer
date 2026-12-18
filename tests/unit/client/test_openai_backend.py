@@ -142,14 +142,15 @@ class TestOpenAICompatibleBackendHelpers:
             temperature=1.0,
             max_tokens=100,
             adapter="my-lora",
-            think=True,
+            reasoning_effort="high",
             tools=[{"type": "function", "function": {"name": "test"}}],
             tool_choice="auto",
         )
         payload = backend._build_payload(request, [], stream=True)
         assert payload["max_tokens"] == 100
         assert payload["adapter"] == "my-lora"
-        assert payload["think"] is True
+        assert payload["reasoning_effort"] == "high"
+        assert "think" not in payload
         assert payload["tools"] is not None
         assert payload["tool_choice"] == "auto"
         backend.close()

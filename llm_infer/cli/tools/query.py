@@ -27,6 +27,7 @@ class QueryTool(Tool):
             name="query", aliases=["q"], help_text="Query the running inference server"
         )
         super().__init__(parent, config)
+        self._in_reasoning = False  # inside streamed reasoning, for display tags
 
     def _add_connection_args(self, parser: argparse.ArgumentParser) -> None:
         """Add server connection arguments."""
@@ -77,12 +78,12 @@ class QueryTool(Tool):
         think_group.add_argument(
             "--think",
             action="store_true",
-            help="Enable thinking mode (extended reasoning with <think> blocks)",
+            help="Turn reasoning on (sends reasoning_effort: medium)",
         )
         think_group.add_argument(
             "--no-think",
             action="store_true",
-            help="Disable thinking mode",
+            help="Turn reasoning off (sends reasoning_effort: none)",
         )
 
     def add_args(self, parser: argparse.ArgumentParser) -> None:
@@ -174,10 +175,9 @@ class QueryTool(Tool):
             "stream": True,
         }
 
-        # Add think flag if set (server handles suffix injection and tag normalization)
         think = self._get_think_flag()
         if think is not None:
-            payload["think"] = think
+            payload["reasoning_effort"] = "medium" if think else "none"
 
         return payload
 
@@ -201,16 +201,39 @@ class QueryTool(Tool):
         try:
             chunk = json.loads(data)
             delta = chunk.get("choices", [{}])[0].get("delta", {})
-            text = delta.get("content", "")
+            text = self._display_text(delta)
             if text:
-                text = utf8_buffer.process(text)
-                if processor:
-                    processor.feed(text)
-                elif text:
-                    sys.stdout.write(text)
-                    sys.stdout.flush()
+                self._emit(utf8_buffer.process(text), processor)
         except json.JSONDecodeError:
             pass
+
+    def _display_text(self, delta: dict[str, Any]) -> str:
+        """Return a delta as display text, reasoning wrapped in <think> tags.
+
+        The terminal resolver styles reasoning by those tags.
+        """
+        reasoning: str = delta.get("reasoning") or ""
+        content: str = delta.get("content") or ""
+        text = ""
+        if reasoning:
+            if not self._in_reasoning:
+                text += "<think>"
+                self._in_reasoning = True
+            text += reasoning
+        if content and self._in_reasoning:
+            text += "</think>"
+            self._in_reasoning = False
+        return text + content
+
+    def _emit(self, text: str, processor: ResponseProcessor | None) -> None:
+        """Write text to the processor, or to stdout in raw mode."""
+        if not text:
+            return
+        if processor:
+            processor.feed(text)
+        else:
+            sys.stdout.write(text)
+            sys.stdout.flush()
 
     def _flush_stream(
         self,
@@ -219,6 +242,9 @@ class QueryTool(Tool):
     ) -> None:
         """Flush remaining buffered content to stdout."""
         remaining = utf8_buffer.flush()
+        if self._in_reasoning:  # the stream ended inside reasoning
+            remaining += "</think>"
+            self._in_reasoning = False
         if processor:
             if remaining:
                 processor.feed(remaining)
@@ -240,6 +266,7 @@ class QueryTool(Tool):
 
         utf8_buffer = Utf8StreamBuffer()
         processor = self._create_processor()
+        self._in_reasoning = False
 
         for line in self._read_sse_lines(resp):
             if not line or not line.startswith(b"data: "):
