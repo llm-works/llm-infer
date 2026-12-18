@@ -17,6 +17,7 @@ structured output, and from_config. This file fills in:
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -288,6 +289,7 @@ def test_chat_reasoning_effort_from_extra(
     """A typed level wins; otherwise extra's applies, and the key is not sent on."""
     backend = _make_backend(mock_anthropic, mock_lg)
     backend._client.messages.create.return_value = _mock_response()
+    before = copy.deepcopy(extra)
     request = ChatRequest(
         messages=[{"role": "user", "content": "hi"}],
         reasoning_effort=typed,  # type: ignore[arg-type]
@@ -300,7 +302,7 @@ def test_chat_reasoning_effort_from_extra(
     assert ("thinking" in call_kwargs) is thinks
     assert "reasoning_effort" not in call_kwargs
     assert "reasoning_effort" not in call_kwargs.get("extra_body", {})
-    assert request.extra == extra  # the caller's dicts are not changed
+    assert extra == before  # the caller's dicts are not changed
 
 
 def test_chat_adapter_param_ignored(mock_anthropic: Any, mock_lg: Logger) -> None:
