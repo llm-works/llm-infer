@@ -39,6 +39,7 @@ from typing import Any, Self
 
 from appinfra.log import Logger
 
+from ..schemas.openai import ReasoningEffort
 from . import router_helper as rh
 from .base import ChatClient
 from .bound import BoundChatClient
@@ -302,7 +303,7 @@ class LLMRouter(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         backend: str | None = None,
@@ -327,7 +328,7 @@ class LLMRouter(ChatClient):
             max_tokens,
             tools,
             tool_choice,
-            think,
+            reasoning_effort,
             adapter,
             context,
             backend,
@@ -351,7 +352,7 @@ class LLMRouter(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         backend: str | None = None,
@@ -377,7 +378,7 @@ class LLMRouter(ChatClient):
             max_tokens,
             tools,
             tool_choice,
-            think,
+            reasoning_effort,
             adapter,
             context,
             backend,
@@ -425,7 +426,7 @@ class LLMRouter(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         backend: str | None = None,
@@ -450,7 +451,7 @@ class LLMRouter(ChatClient):
             max_tokens,
             tools,
             tool_choice,
-            think,
+            reasoning_effort,
             adapter,
             context,
             backend,
@@ -476,7 +477,7 @@ class LLMRouter(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         backend: str | None = None,
@@ -502,7 +503,7 @@ class LLMRouter(ChatClient):
             max_tokens,
             tools,
             tool_choice,
-            think,
+            reasoning_effort,
             adapter,
             context,
             backend,

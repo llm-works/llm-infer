@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from appinfra.dot_dict import DotDict
 
+from ..schemas.openai import ReasoningEffort
 from .client import LLMClient
 from .errors import BackendError
 from .log_utils import fmt_error
@@ -64,7 +65,7 @@ def setup_routing(  # cq: max-lines=35
     max_tokens: int | None,
     tools: list[dict[str, Any]] | None,
     tool_choice: str | dict[str, Any] | None,
-    think: bool | None,
+    reasoning_effort: ReasoningEffort | None,
     adapter: str | None,
     context: dict[str, Any] | None,
     backend: str | None,
@@ -84,7 +85,7 @@ def setup_routing(  # cq: max-lines=35
         max_tokens=max_tokens,
         tools=tools,
         tool_choice=tool_choice,
-        think=think,
+        reasoning_effort=reasoning_effort,
         adapter=adapter,
         extra=kwargs or None,
         context=context,

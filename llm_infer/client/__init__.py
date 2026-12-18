@@ -40,11 +40,11 @@ Quick Start:
     with factory.openai() as client:
         response = client.chat(
             messages=[{"role": "user", "content": "Think about this"}],
-            think=True,
+            reasoning_effort="medium",
             adapter="my-lora",
         )
         print(response.content)
-        print(response.thinking)  # Separated thinking content
+        print(response.reasoning)  # Separated reasoning
 
 Classes:
     - ChatClient: Abstract base class for all chat clients
@@ -59,7 +59,6 @@ Backends:
 
 llm-infer Extensions:
     - adapter: LoRA adapter selection for vLLM
-    - think: Thinking mode with <think> block extraction
     - tools/tool_choice: Function calling support
 """
 

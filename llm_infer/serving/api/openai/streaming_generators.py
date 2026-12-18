@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from appinfra.log import Logger
 
+from ....response.parsers.think import ThinkStreamSeparator
 from ....schemas.openai import AdapterInfoResponse, FinishReason, Role
 from ..cancel import send_cancel
 from ..errors import IPC_ERRORS, SHUTDOWN_ERRORS, SHUTDOWN_MESSAGE
@@ -26,7 +27,6 @@ from .streaming import (
 )
 
 if TYPE_CHECKING:
-    from ....response.parsers.think import ThinkTagNormalizer
     from ...dispatch.types import Request as InternalRequest
 
 
@@ -80,7 +80,7 @@ class StreamingGenerator(ABC):
         """Create SSE event for a content token.
 
         Returns SSE-formatted string, or empty string if content is buffered
-        (e.g., by a normalizer waiting for complete tags).
+        (e.g., by the reasoning separator waiting for a complete tag).
         """
 
     @abstractmethod
@@ -162,9 +162,8 @@ class StreamingGenerator(ABC):
 class ChatStreamingGenerator(StreamingGenerator):
     """Streaming generator for chat completions.
 
-    Note: Think tags stream inline in content (not separated into thinking field).
-    This matches vLLM behavior and allows clients to parse tags themselves.
-    The normalizer only converts tag variants (e.g. <thinking> -> <think>).
+    With a separator (reasoning on), reasoning streams as ``delta.reasoning``
+    and the rest as ``delta.content``; without one, tokens go out as content.
     """
 
     def __init__(
@@ -173,11 +172,11 @@ class ChatStreamingGenerator(StreamingGenerator):
         request_id: str,
         model: str,
         ipc: Any,
-        normalizer: ThinkTagNormalizer | None = None,
+        separator: ThinkStreamSeparator | None = None,
         effective_max_tokens: int | None = None,
     ):
         super().__init__(lg, request_id, model, ipc)
-        self._normalizer = normalizer
+        self._separator = separator
         self._effective_max_tokens = effective_max_tokens
 
     def _adjust_finish_reason(
@@ -207,16 +206,18 @@ class ChatStreamingGenerator(StreamingGenerator):
         return format_sse_event(chunk.model_dump_json())
 
     def create_content_chunk(self, token: str) -> str:
-        """Create content chunk for chat."""
-        if self._normalizer:
-            token = self._normalizer.process(token)
-            if not token:  # Buffered, nothing to emit yet
+        """Create content chunk for chat, reasoning in its own field."""
+        reasoning, content = "", token
+        if self._separator:
+            reasoning, content = self._separator.process(token)
+            if not reasoning and not content:  # held back, nothing to emit yet
                 return ""
         chunk = create_chat_chunk(
             request_id=self.request_id,
             model=self.model,
             created=self.created,
-            content=token,
+            content=content or None,
+            reasoning=reasoning or None,
         )
         return format_sse_event(chunk.model_dump_json())
 
@@ -227,16 +228,13 @@ class ChatStreamingGenerator(StreamingGenerator):
         adapter: AdapterInfoResponse | None = None,
     ) -> str:
         """Create final chunk for chat."""
-        # Flush normalizer buffer if active
-        flushed = ""
-        if self._normalizer:
-            flushed = self._normalizer.flush()
-
+        reasoning, content = self._separator.flush() if self._separator else ("", "")
         chunk = create_chat_chunk(
             request_id=self.request_id,
             model=self.model,
             created=self.created,
-            content=flushed or None,
+            content=content or None,
+            reasoning=reasoning or None,
             finish_reason=finish_reason,
             tool_calls=tool_calls,
             adapter=adapter,

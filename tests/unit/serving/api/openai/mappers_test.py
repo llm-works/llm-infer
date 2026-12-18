@@ -9,6 +9,9 @@ coverage of mapper functions, focusing on the missing branches.
 
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from llm_infer.models.config import ModelConfig, ThinkConfig
 from llm_infer.schemas.openai import (
     ChatCompletionRequest,
@@ -413,6 +416,68 @@ class TestChatRequestToInternal:
         result = chat_request_to_internal(body, "r1", cfg)
         assert "/think" in result.prompt
 
+    @pytest.mark.parametrize(
+        ("effort", "expected"),
+        [
+            ("none", False),
+            ("minimal", True),
+            ("low", True),
+            ("medium", True),
+            ("high", True),
+            ("xhigh", True),
+            ("max", True),
+            (None, None),
+        ],
+    )
+    def test_reasoning_effort_turns_reasoning_on_or_off(
+        self, effort: str | None, expected: bool | None
+    ) -> None:
+        body = ChatCompletionRequest(
+            model="m", messages=[_msg("user", "hi")], reasoning_effort=effort
+        )
+        assert body.reasoning_requested is expected
+
+    def test_unknown_reasoning_effort_rejected(self) -> None:
+        with pytest.raises(ValidationError):
+            ChatCompletionRequest(
+                model="m", messages=[_msg("user", "hi")], reasoning_effort="ultra"
+            )
+
+    def test_reasoning_effort_none_overrides_model_default(self) -> None:
+        cfg = _model_cfg(
+            think_default=True, enable_suffix=" /think", disable_suffix=" /no_think"
+        )
+        body = ChatCompletionRequest(
+            model="m", messages=[_msg("user", "hi")], reasoning_effort="none"
+        )
+        assert chat_request_to_internal(body, "r1", cfg).prompt == "hi /no_think"
+
+    def test_reasoning_effort_drives_enable_thinking(self) -> None:
+        cfg = _model_cfg(chat_template_kwargs={"enable_thinking": False})
+        body = ChatCompletionRequest(
+            model="m", messages=[_msg("user", "hi")], reasoning_effort="high"
+        )
+        result = chat_request_to_internal(body, "r1", cfg)
+        assert result.chat_template_kwargs == {"enable_thinking": True}
+
+    def test_reasoning_effort_still_forwarded_to_backend(self) -> None:
+        """A backend that uses the level itself (gpt-oss on vLLM) still gets it."""
+        body = ChatCompletionRequest.model_validate(
+            {
+                "model": "m",
+                "messages": [{"role": "user", "content": "hi"}],
+                "reasoning_effort": "low",
+                "min_p": 0.05,
+            }
+        )
+        result = chat_request_to_internal(body, "r1")
+        assert result.extra_body == {"min_p": 0.05, "reasoning_effort": "low"}
+
+    def test_think_is_rejected(self) -> None:
+        """`think` is not forwarded: Ollama would read it as its own reasoning switch."""
+        with pytest.raises(ValidationError, match="reasoning_effort"):
+            ChatCompletionRequest(model="m", messages=[_msg("user", "hi")], think=True)
+
     def test_unset_sampling_takes_openai_defaults(self) -> None:
         """temperature/top_p default as in the OpenAI API; top_k is left to the model."""
         body = ChatCompletionRequest(model="m", messages=[_msg("user", "hi")])
@@ -444,17 +509,17 @@ class TestChatRequestToInternal:
         result = chat_request_to_internal(body, "r1")
         assert result.extra_body == extra
 
-    def test_caller_template_kwargs_kept_think_sets_enable_thinking(self) -> None:
+    def test_caller_template_kwargs_kept_reasoning_sets_enable_thinking(self) -> None:
         cfg = _model_cfg(chat_template_kwargs={"enable_thinking": False})
         body = ChatCompletionRequest(
             model="m",
             messages=[_msg("user", "hi")],
-            think=True,
+            reasoning_effort="medium",
             chat_template_kwargs={"enable_thinking": False, "custom": 1},
         )
         result = chat_request_to_internal(body, "r1", cfg)
         assert result.chat_template_kwargs == {"enable_thinking": True, "custom": 1}
-        assert result.extra_body is None
+        assert result.extra_body == {"reasoning_effort": "medium"}
 
 
 class TestCompletionRequestToInternal:

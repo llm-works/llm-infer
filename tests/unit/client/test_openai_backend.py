@@ -142,14 +142,15 @@ class TestOpenAICompatibleBackendHelpers:
             temperature=1.0,
             max_tokens=100,
             adapter="my-lora",
-            think=True,
+            reasoning_effort="high",
             tools=[{"type": "function", "function": {"name": "test"}}],
             tool_choice="auto",
         )
         payload = backend._build_payload(request, [], stream=True)
         assert payload["max_tokens"] == 100
         assert payload["adapter"] == "my-lora"
-        assert payload["think"] is True
+        assert payload["reasoning_effort"] == "high"
+        assert "think" not in payload
         assert payload["tools"] is not None
         assert payload["tool_choice"] == "auto"
         backend.close()
@@ -187,6 +188,19 @@ class TestOpenAICompatibleBackendHelpers:
         assert payload["model"] == "original-model"
         # Non-reserved key should be added
         assert payload["response_format"] == {"type": "json_object"}
+        backend.close()
+
+    def test_build_payload_extra_body_cannot_override_reasoning_effort(
+        self, mock_lg: Logger
+    ) -> None:
+        backend = OpenAICompatibleBackend(mock_lg, "test")
+        request = ChatRequest(
+            messages=[],
+            reasoning_effort="none",
+            extra={"extra_body": {"reasoning_effort": "high"}},
+        )
+        payload = backend._build_payload(request, [], stream=False)
+        assert payload["reasoning_effort"] == "none"
         backend.close()
 
     def test_build_payload_extra_filters_none_values(self, mock_lg: Logger) -> None:

@@ -11,7 +11,6 @@ from .code import CodeBlockParser
 from .latex import LatexTransformer
 from .think import (
     ThinkStreamSeparator,
-    ThinkTagNormalizer,
     ThinkTagParser,
     extract_thinking,
 )
@@ -21,7 +20,6 @@ __all__ = [
     "CodeBlockParser",
     "LatexTransformer",
     "ThinkTagParser",
-    "ThinkTagNormalizer",
     "ThinkStreamSeparator",
     "extract_thinking",
 ]

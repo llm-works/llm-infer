@@ -66,7 +66,8 @@ backend = GeminiBackend(
 
 Normalizes Gemini 2.5 behavior:
 - Thinking disabled by default (other providers require opt-in)
-- `think=True` enables thinking via `reasoning_effort`
+- `reasoning_effort` other than `"none"` turns thinking on and is sent as given; `"none"` maps to
+  what each surface accepts for off (Vertex: `minimal`)
 
 ## Embedding Backends
 

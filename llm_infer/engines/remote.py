@@ -33,7 +33,7 @@ def truncate_embedding(embedding: list[float], dimensions: int | None) -> list[f
 
 
 def add_extra_body(payload: dict[str, Any], extra_body: dict[str, Any] | None) -> None:
-    """Forward request fields llm-infer does not interpret, as given.
+    """Forward the request's backend fields (`extra_body`), as given.
 
     Fields llm-infer already set in the payload win: the server's result must
     match what llm-infer parses (stream, model, token cap).

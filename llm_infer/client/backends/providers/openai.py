@@ -10,9 +10,11 @@ This backend works with any OpenAI-compatible API, including:
 - Ollama (with OpenAI compatibility layer)
 - Any other OpenAI-compatible server
 
+Reasoning: `reasoning_effort` is sent as given; the reply's reasoning is read
+from `reasoning`, or `reasoning_content` where a backend still uses that name.
+
 llm-infer Extensions:
     - adapter: LoRA adapter selection for vLLM
-    - think: Thinking mode with <think> block extraction
     - tools/tool_choice: Function calling support
 """
 
@@ -400,7 +402,6 @@ class OpenAICompatibleBackend(AsyncRequestTrackingMixin, Backend):
             "stream",
             "max_tokens",
             "adapter",
-            "think",
             "tools",
             "tool_choice",
         }
@@ -420,7 +421,6 @@ class OpenAICompatibleBackend(AsyncRequestTrackingMixin, Backend):
             # Request usage stats in final chunk. May break non-compliant backends
             # that reject unknown params, but required for billing/cost tracking.
             payload["stream_options"] = {"include_usage": True}
-        self._add_optional_params(payload, request)
         # Add extra params, filtering out reserved keys to prevent override
         if request.extra:
             # Extract extra_body contents as top-level keys (OpenAI SDK convention);
@@ -435,6 +435,8 @@ class OpenAICompatibleBackend(AsyncRequestTrackingMixin, Backend):
                         if v is not None and k not in self._RESERVED_KEYS
                     }
                 )
+        # After extra, so a typed field that is set wins over extra's copy of it
+        self._add_optional_params(payload, request)
         return payload
 
     def _add_optional_params(
@@ -447,8 +449,8 @@ class OpenAICompatibleBackend(AsyncRequestTrackingMixin, Backend):
             payload["tools"] = request.tools
         if request.tool_choice is not None:
             payload["tool_choice"] = request.tool_choice
-        if request.think is not None:
-            payload["think"] = request.think
+        if request.reasoning_effort is not None:
+            payload["reasoning_effort"] = request.reasoning_effort
         if request.adapter is not None:
             payload["adapter"] = request.adapter
 
@@ -479,7 +481,7 @@ class OpenAICompatibleBackend(AsyncRequestTrackingMixin, Backend):
             provider=self.provider,
             raw=data,
             headers=headers,
-            thinking=message.get("thinking"),
+            reasoning=_reasoning_text(message) or None,
             tool_calls=tool_calls,
             adapter=_parse_adapter_info(data.get("adapter")),
         )
@@ -550,7 +552,7 @@ class _StreamState:
     """Accumulates state while processing SSE stream chunks."""
 
     content: list[str] = field(default_factory=list)
-    thinking: list[str] = field(default_factory=list)
+    reasoning: list[str] = field(default_factory=list)
     tool_calls: list[ToolCall] = field(default_factory=list)
     _tool_call_buffer: dict[int, dict[str, Any]] = field(default_factory=dict)
     finish_reason: FinishReason | str | None = None
@@ -587,9 +589,9 @@ class _StreamState:
             self.content.append(content)
             token = content
 
-        thinking = delta.get("thinking")
-        if thinking:
-            self.thinking.append(thinking)
+        reasoning = _reasoning_text(delta)
+        if reasoning:
+            self.reasoning.append(reasoning)
 
         tool_call_deltas = delta.get("tool_calls")
         if tool_call_deltas:
@@ -642,7 +644,7 @@ class _StreamState:
             provider=provider,
             raw=self.raw,
             headers=self.headers,
-            thinking="".join(self.thinking) if self.thinking else None,
+            reasoning="".join(self.reasoning) if self.reasoning else None,
             tool_calls=tool_calls,
             adapter=self.adapter,
         )
@@ -675,6 +677,16 @@ def _lower_headers(headers: Any) -> dict[str, str]:
     like ``headers["x-gemini-service-tier"]``.
     """
     return {str(k).lower(): str(v) for k, v in headers.items()}
+
+
+def _reasoning_text(message: dict[str, Any]) -> str:
+    """Return a message's or delta's reasoning text, or ''.
+
+    The standard field is `reasoning`; vLLM before its rename and others use
+    `reasoning_content`.
+    """
+    text: str = message.get("reasoning") or message.get("reasoning_content") or ""
+    return text
 
 
 def _parse_finish_reason(value: str | None) -> FinishReason | str | None:

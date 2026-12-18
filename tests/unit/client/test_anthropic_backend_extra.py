@@ -17,6 +17,7 @@ structured output, and from_config. This file fills in:
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -143,17 +144,19 @@ def test_chat_with_thinking(mock_anthropic: Any, mock_lg: Logger) -> None:
     request = ChatRequest(messages=[{"role": "user", "content": "hi"}])
     result = backend.chat(request)
     assert result.content == "answer"
-    assert result.thinking == "reasoning"
+    assert result.reasoning == "reasoning"
 
 
 def test_chat_think_mode_applies_extended_thinking(
     mock_anthropic: Any, mock_lg: Logger
 ) -> None:
-    """Test think=True applies extended thinking parameters."""
+    """A reasoning level applies extended thinking parameters."""
     backend = _make_backend(mock_anthropic, mock_lg)
     backend._client.messages.create.return_value = _mock_response()
     request = ChatRequest(
-        messages=[{"role": "user", "content": "hi"}], think=True, max_tokens=4096
+        messages=[{"role": "user", "content": "hi"}],
+        reasoning_effort="medium",
+        max_tokens=4096,
     )
     backend.chat(request)
 
@@ -163,6 +166,21 @@ def test_chat_think_mode_applies_extended_thinking(
     assert call_kwargs["thinking"]["type"] == "enabled"
     # Budget should be default 80% of max_tokens (4096 * 0.8 = 3276)
     assert call_kwargs["thinking"]["budget_tokens"] == 3276
+
+
+def test_chat_reasoning_effort_none_sends_no_thinking(
+    mock_anthropic: Any, mock_lg: Logger
+) -> None:
+    backend = _make_backend(mock_anthropic, mock_lg)
+    backend._client.messages.create.return_value = _mock_response()
+    request = ChatRequest(
+        messages=[{"role": "user", "content": "hi"}],
+        reasoning_effort="none",
+        max_tokens=4096,
+    )
+    backend.chat(request)
+
+    assert "thinking" not in backend._client.messages.create.call_args[1]
 
 
 def test_chat_think_mode_custom_budget(mock_anthropic: Any, mock_lg: Logger) -> None:
@@ -175,7 +193,9 @@ def test_chat_think_mode_custom_budget(mock_anthropic: Any, mock_lg: Logger) -> 
         )
     backend._client.messages.create.return_value = _mock_response()
     request = ChatRequest(
-        messages=[{"role": "user", "content": "hi"}], think=True, max_tokens=4096
+        messages=[{"role": "user", "content": "hi"}],
+        reasoning_effort="high",
+        max_tokens=4096,
     )
     backend.chat(request)
 
@@ -189,7 +209,9 @@ def test_chat_think_mode_small_max_tokens(mock_anthropic: Any, mock_lg: Logger) 
     backend = _make_backend(mock_anthropic, mock_lg)
     backend._client.messages.create.return_value = _mock_response()
     request = ChatRequest(
-        messages=[{"role": "user", "content": "hi"}], think=True, max_tokens=1000
+        messages=[{"role": "user", "content": "hi"}],
+        reasoning_effort="low",
+        max_tokens=1000,
     )
     backend.chat(request)
 
@@ -236,7 +258,7 @@ def test_chat_think_mode_uses_extra_max_tokens(
     # Pass max_tokens via extra - should override the request.max_tokens
     request = ChatRequest(
         messages=[{"role": "user", "content": "hi"}],
-        think=True,
+        reasoning_effort="medium",
         max_tokens=4096,
         extra={"max_tokens": 2000},
     )
@@ -246,6 +268,41 @@ def test_chat_think_mode_uses_extra_max_tokens(
     # Budget should be 80% of extra max_tokens (2000 * 0.8 = 1600), not 4096 * 0.8
     assert call_kwargs["max_tokens"] == 2000
     assert call_kwargs["thinking"]["budget_tokens"] == 1600
+
+
+@pytest.mark.parametrize(
+    ("typed", "extra", "thinks"),
+    [
+        (None, {"reasoning_effort": "high"}, True),
+        (None, {"extra_body": {"reasoning_effort": "high", "x": 1}}, True),
+        ("none", {"reasoning_effort": "high"}, False),
+        ("high", {"reasoning_effort": "none"}, True),
+    ],
+)
+def test_chat_reasoning_effort_from_extra(
+    mock_anthropic: Any,
+    mock_lg: Logger,
+    typed: str | None,
+    extra: dict[str, Any],
+    thinks: bool,
+) -> None:
+    """A typed level wins; otherwise extra's applies, and the key is not sent on."""
+    backend = _make_backend(mock_anthropic, mock_lg)
+    backend._client.messages.create.return_value = _mock_response()
+    before = copy.deepcopy(extra)
+    request = ChatRequest(
+        messages=[{"role": "user", "content": "hi"}],
+        reasoning_effort=typed,  # type: ignore[arg-type]
+        max_tokens=4096,
+        extra=extra,
+    )
+    backend.chat(request)
+
+    call_kwargs = backend._client.messages.create.call_args[1]
+    assert ("thinking" in call_kwargs) is thinks
+    assert "reasoning_effort" not in call_kwargs
+    assert "reasoning_effort" not in call_kwargs.get("extra_body", {})
+    assert extra == before  # the caller's dicts are not changed
 
 
 def test_chat_adapter_param_ignored(mock_anthropic: Any, mock_lg: Logger) -> None:
@@ -636,7 +693,7 @@ def test_stream_state_to_response_basic(mock_anthropic: Any, mock_lg: Logger) ->
 
     resp = state.to_response("test-model")
     assert resp.content == "hello world"
-    assert resp.thinking == "reasoning"
+    assert resp.reasoning == "reasoning"
     assert resp.model == "test-model"
 
 
@@ -662,7 +719,7 @@ def test_stream_state_to_response_no_thinking(
     state = _StreamState()
     state.content_parts = ["text"]
     resp = state.to_response("model")
-    assert resp.thinking is None
+    assert resp.reasoning is None
 
 
 # ---------------------------------------------------------------------------

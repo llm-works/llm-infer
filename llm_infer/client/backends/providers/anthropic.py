@@ -10,7 +10,7 @@ models. It requires the anthropic package to be installed:
 
 Key differences from OpenAI-compatible backends:
 - System messages are passed as a separate parameter, not in messages
-- Thinking mode uses extended_thinking with budget_tokens (80% of max_tokens)
+- Reasoning uses extended_thinking with budget_tokens (80% of max_tokens)
 - Tool calling uses Anthropic's native format
 """
 
@@ -76,7 +76,8 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         - System messages should be passed via the `system` parameter,
           not in the messages list.
         - adapter is not supported (Anthropic-specific feature).
-        - think mode uses extended_thinking (budget_tokens = 80% of max_tokens).
+        - reasoning_effort other than "none" uses extended_thinking
+          (budget_tokens = 80% of max_tokens; the level is not used).
     """
 
     def __init__(
@@ -329,6 +330,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
             self._apply_tool_choice(request_kwargs, request.tool_choice)
 
         extra = dict(request.extra) if request.extra else {}
+        effort = _resolve_reasoning_effort(request.reasoning_effort, extra)
         self._apply_response_format(request_kwargs, extra)
 
         request_kwargs.update(
@@ -336,7 +338,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         )
 
         # Apply extended thinking after extra merge so max_tokens from extra is used
-        if request.think:
+        if effort not in (None, "none"):
             self._apply_extended_thinking(request_kwargs)
 
         return request_kwargs
@@ -476,7 +478,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
     def _apply_extended_thinking(self, request_kwargs: dict[str, Any]) -> None:
         """Apply extended thinking configuration.
 
-        Maps the llm-infer `think` flag to Anthropic's extended thinking API.
+        Any reasoning level but "none" turns on Anthropic's extended thinking.
         Budget tokens are thinking_budget fraction of max_tokens.
 
         Raises:
@@ -484,7 +486,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         """
         max_tokens = int(request_kwargs.get("max_tokens", self._max_tokens))
         if max_tokens <= 1:
-            raise ValueError(f"think=True requires max_tokens >= 2, got {max_tokens}")
+            raise ValueError(f"reasoning requires max_tokens >= 2, got {max_tokens}")
         budget_tokens = max(
             1, min(int(max_tokens * self._thinking_budget), max_tokens - 1)
         )
@@ -600,7 +602,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
             model=response.model or model,
             provider=self.provider,
             raw=raw,
-            thinking="".join(thinking_parts) if thinking_parts else None,
+            reasoning="".join(thinking_parts) if thinking_parts else None,
             tool_calls=tool_calls or None,
         )
 
@@ -749,6 +751,24 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         return mapping.get(stop_reason, stop_reason)
 
 
+def _resolve_reasoning_effort(typed: str | None, extra: dict[str, Any]) -> Any:
+    """Return the request's level: typed if set, else extra's; remove it from extra.
+
+    The SDK has no reasoning_effort parameter, so the key is never sent on. A
+    top-level extra key wins over one in extra_body, as on OpenAI-compatible
+    backends.
+    """
+    effort = extra.pop("reasoning_effort", None)
+    body = extra.get("extra_body")
+    if isinstance(body, dict) and "reasoning_effort" in body:
+        body = dict(body)  # the caller's dict stays as given
+        nested = body.pop("reasoning_effort")
+        extra["extra_body"] = body
+        if effort is None:
+            effort = nested
+    return typed if typed is not None else effort
+
+
 class _StreamState:
     """Accumulates state while processing stream events."""
 
@@ -777,6 +797,6 @@ class _StreamState:
             model=model,
             provider=provider,
             raw=self.raw,
-            thinking="".join(self.thinking_parts) if self.thinking_parts else None,
+            reasoning="".join(self.thinking_parts) if self.thinking_parts else None,
             tool_calls=self.tool_calls or None,
         )

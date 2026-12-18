@@ -4,7 +4,7 @@
 """Type definitions for the LLM client.
 
 This module defines the request/response types for the client, including
-llm-infer specific extensions like thinking content and tool calls.
+llm-infer specific extensions like tool calls and adapter info.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import Any, Protocol, runtime_checkable
 from ..schemas.openai import (
     ChatCompletionUsage,
     FinishReason,
+    ReasoningEffort,
     ToolCall,
 )
 from .backends.provider import Provider
@@ -101,7 +102,7 @@ class ChatRequest:
         max_tokens: Maximum tokens to generate.
         tools: Tool definitions for function calling.
         tool_choice: Control tool use.
-        think: Enable thinking mode.
+        reasoning_effort: Reasoning level; "none" turns reasoning off.
         adapter: LoRA adapter name.
         extra: Backend-specific parameters.
         context: User-provided context passed to callbacks (cost tracking, tracing).
@@ -115,7 +116,7 @@ class ChatRequest:
     max_tokens: int | None = None
     tools: list[dict[str, Any]] | None = None
     tool_choice: str | dict[str, Any] | None = None
-    think: bool | None = None
+    reasoning_effort: ReasoningEffort | None = None
     adapter: str | None = None
     extra: dict[str, Any] | None = None
     context: dict[str, Any] | None = None
@@ -178,10 +179,10 @@ class ChatResponse:
             Note: ``ChatRequest.messages`` may be large — callers that hold
             responses long-term should copy out what they need if the memory
             is a concern.
+        reasoning: The model's reasoning, separated from content. Only present
+            when reasoning is on and the backend returns it.
 
     llm-infer Extensions:
-        thinking: Extracted thinking/reasoning content from <think> blocks.
-            Only present when think mode is enabled.
         tool_calls: List of tool/function calls made by the model. Present
             when the model invokes tools during generation.
         adapter: LoRA adapter info including requested/actual adapter and
@@ -196,8 +197,8 @@ class ChatResponse:
     raw: dict[str, Any] | None = None
     headers: dict[str, str] | None = None
     request: ChatRequest | None = None
+    reasoning: str | None = None
     # llm-infer extensions
-    thinking: str | None = None
     tool_calls: list[ToolCall] | None = field(default=None)
     adapter: AdapterInfo | None = None
 

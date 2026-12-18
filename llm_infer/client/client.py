@@ -37,7 +37,7 @@ from typing import Any, Self
 from appinfra.log import Logger
 from appinfra.time import since, start
 
-from ..schemas.openai import ChatCompletionUsage
+from ..schemas.openai import ChatCompletionUsage, ReasoningEffort
 from .backends import Backend
 from .base import ChatClient
 from .discovery import ModelDiscovery
@@ -204,7 +204,7 @@ class LLMClient(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         **kwargs: Any,
@@ -222,13 +222,13 @@ class LLMClient(ChatClient):
             max_tokens: Maximum tokens to generate.
             tools: Tool definitions for function calling.
             tool_choice: Control tool use.
-            think: Enable thinking mode.
+            reasoning_effort: Reasoning level; "none" turns reasoning off.
             adapter: LoRA adapter name (OpenAI-compatible only).
             context: User context passed to callbacks (cost tracking, tracing).
             **kwargs: Additional backend-specific parameters.
 
         Returns:
-            ChatResponse with content, usage, thinking, tool_calls, etc.
+            ChatResponse with content, usage, reasoning, tool_calls, etc.
         """
         request = ChatRequest(
             messages=messages,
@@ -238,7 +238,7 @@ class LLMClient(ChatClient):
             max_tokens=max_tokens,
             tools=tools,
             tool_choice=tool_choice,
-            think=think,
+            reasoning_effort=reasoning_effort,
             adapter=adapter,
             extra=kwargs or None,
             context=context,  # cq: keep - the chat parameters are forwarded explicitly
@@ -254,7 +254,7 @@ class LLMClient(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         **kwargs: Any,
@@ -275,7 +275,7 @@ class LLMClient(ChatClient):
             max_tokens: Maximum tokens to generate.
             tools: Tool definitions for function calling.
             tool_choice: Control tool use.
-            think: Enable thinking mode.
+            reasoning_effort: Reasoning level; "none" turns reasoning off.
             adapter: LoRA adapter name (OpenAI-compatible only).
             context: User context passed to callbacks (cost tracking, tracing).
             **kwargs: Additional backend-specific parameters.
@@ -291,7 +291,7 @@ class LLMClient(ChatClient):
             max_tokens=max_tokens,
             tools=tools,
             tool_choice=tool_choice,
-            think=think,
+            reasoning_effort=reasoning_effort,
             adapter=adapter,
             extra=kwargs or None,
             context=context,
@@ -312,7 +312,7 @@ class LLMClient(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         **kwargs: Any,
@@ -330,13 +330,13 @@ class LLMClient(ChatClient):
             max_tokens: Maximum tokens to generate.
             tools: Tool definitions for function calling.
             tool_choice: Control tool use.
-            think: Enable thinking mode.
+            reasoning_effort: Reasoning level; "none" turns reasoning off.
             adapter: LoRA adapter name (OpenAI-compatible only).
             context: User context passed to callbacks (cost tracking, tracing).
             **kwargs: Additional backend-specific parameters.
 
         Returns:
-            ChatResponse with content, usage, thinking, tool_calls, etc.
+            ChatResponse with content, usage, reasoning, tool_calls, etc.
         """
         request = ChatRequest(
             messages=messages,
@@ -346,7 +346,7 @@ class LLMClient(ChatClient):
             max_tokens=max_tokens,
             tools=tools,
             tool_choice=tool_choice,
-            think=think,
+            reasoning_effort=reasoning_effort,
             adapter=adapter,
             extra=kwargs or None,
             context=context,
@@ -362,7 +362,7 @@ class LLMClient(ChatClient):
         max_tokens: int | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
-        think: bool | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
         adapter: str | None = None,
         context: dict[str, Any] | None = None,
         **kwargs: Any,
@@ -383,7 +383,7 @@ class LLMClient(ChatClient):
             max_tokens: Maximum tokens to generate.
             tools: Tool definitions for function calling.
             tool_choice: Control tool use.
-            think: Enable thinking mode.
+            reasoning_effort: Reasoning level; "none" turns reasoning off.
             adapter: LoRA adapter name (OpenAI-compatible only).
             context: User context passed to callbacks (cost tracking, tracing).
             **kwargs: Additional backend-specific parameters.
@@ -399,7 +399,7 @@ class LLMClient(ChatClient):
             max_tokens=max_tokens,
             tools=tools,
             tool_choice=tool_choice,
-            think=think,
+            reasoning_effort=reasoning_effort,
             adapter=adapter,
             extra=kwargs or None,
             context=context,

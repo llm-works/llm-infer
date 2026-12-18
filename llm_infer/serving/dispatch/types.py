@@ -79,8 +79,9 @@ class Request:
     response_format: dict[str, Any] | None = None  # {"type": "json_object"} or schema
     # Chat template kwargs (e.g., {"enable_thinking": true/false} for Qwen 3.5)
     chat_template_kwargs: dict[str, Any] | None = None
-    # Request fields llm-infer does not interpret (min_p, reasoning_effort, ...);
-    # engines that call a backend API forward them as given
+    # Request fields for the backend (min_p, ...): those llm-infer does not
+    # interpret, plus reasoning_effort, which it also reads; engines that call a
+    # backend API forward them as given
     extra_body: dict[str, Any] | None = None
 
     def sampling(self) -> dict[str, Any]:

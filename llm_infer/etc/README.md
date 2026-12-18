@@ -92,8 +92,8 @@ edited into the global engine config:
 - **Thinking mode** — `think: {default, enable_suffix, disable_suffix,
   system_prompt, tags: {open, close}}`. Controls how the server enables /
   disables reasoning-mode for that model, and what XML tags to parse
-  reasoning content out of. See [docs/client.md](../../docs/client.md) for
-  the `think=True` request extension.
+  reasoning content out of. A request's `reasoning_effort` turns it on or
+  off; see [docs/api.md](../../docs/api.md).
 - **Custom system prompt** — `system_prompt: "..."`. Prepended to every
   request that doesn't set its own system prompt.
 - **Task type** — `task: embed` (or `generate`) overrides the engine's

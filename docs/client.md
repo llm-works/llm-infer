@@ -12,7 +12,8 @@ backends. Built for autonomous agents and production use.
 - **Retry with backoff** - Configurable exponential backoff on failures
 - **Model routing** - Route requests to backends by model name
 - **Extensible** - Register custom backends via `Factory.register()`
-- **Protocol extensions** - LoRA adapter selection, thinking mode
+- **Reasoning** - `reasoning_effort` in, `.reasoning` out, on every backend
+- **Protocol extensions** - LoRA adapter selection
 
 **Installation:**
 - Client-only (lightweight): `pip install llm-infer`
@@ -58,7 +59,7 @@ from llm_infer.api import Factory, LLMClient, ChatResponse, Backend
 | `LLMCallbacks` | Dataclass | Six lifecycle hooks: `on_request`, `on_response`, `on_retry`, `on_error`, `on_before_send`, `on_after_send` |
 | `EmbeddingCallbacks` | Dataclass | Embedding equivalents of the retry-loop-level hooks |
 | `ChatRequest` | Dataclass | Request carrier with 8-hex-char `id` for log correlation |
-| `ChatResponse` | Dataclass | Response with content, usage, thinking, tool_calls, and a `request` backreference |
+| `ChatResponse` | Dataclass | Response with content, usage, reasoning, tool_calls, and a `request` backreference |
 | `SendContext` / `SendResult` | Dataclass | HTTP-level context/result passed to `on_before_send`/`on_after_send` |
 | `RoutingStrategy` | Protocol | Custom backend-selection logic; built-in `DefaultStrategy` is round-robin |
 | `BackendError` | Exception | Base exception for all backend errors |
@@ -173,19 +174,27 @@ with factory.openai() as client:
     print(response.content)
 ```
 
-### Thinking Mode
+### Reasoning
 
-Enable thinking mode to get separated reasoning content:
+Set `reasoning_effort` to turn reasoning on (any level) or off (`"none"`); the reasoning comes back
+separated from the answer:
 
 ```python
 with factory.openai() as client:
     response = client.chat(
         messages=[{"role": "user", "content": "What is 15 * 23?"}],
-        think=True,  # Enable thinking mode
+        reasoning_effort="medium",
     )
-    print(f"Thinking: {response.thinking}")
+    print(f"Reasoning: {response.reasoning}")
     print(f"Answer: {response.content}")
 ```
+
+The level is sent as given to OpenAI-compatible backends; Anthropic maps any level but `"none"` to
+extended thinking, and Gemini maps `"none"` to what its surface accepts for off. The client reads
+`reasoning`, or `reasoning_content` from backends that still use that name.
+
+The levels are OpenAI's plus vLLM's `max`; each provider and model accepts a subset (Vertex:
+`minimal` to `high`), and a level it doesn't accept fails with that provider's HTTP 400.
 
 ### Tool Calling
 
@@ -328,7 +337,7 @@ The client facade that delegates to backend implementations. Create instances us
 | `max_tokens` | `int \| None` | `None` | Maximum tokens to generate |
 | `system` | `str \| None` | `None` | System prompt |
 | `adapter` | `str \| None` | `None` | LoRA adapter name (OpenAI-compatible only) |
-| `think` | `bool \| None` | `None` | Enable thinking mode |
+| `reasoning_effort` | `str \| None` | `None` | `"none"` turns reasoning off; `minimal` to `max` turn it on |
 | `tools` | `list[dict] \| None` | `None` | Tool definitions |
 | `tool_choice` | `str \| dict \| None` | `None` | Tool use control |
 
@@ -342,9 +351,9 @@ class ChatResponse:
     finish_reason: FinishReason | None = None  # Why generation stopped
     model: str | None = None  # Model that generated response
     request: ChatRequest | None = None  # Backreference to the originating request
+    reasoning: str | None = None  # The model's reasoning, separated from content
 
     # llm-infer extensions
-    thinking: str | None = None  # Extracted <think> content
     tool_calls: list[ToolCall] | None = None  # Function calls
 
     def has_tool_calls(self) -> bool: ...  # Check if tool calls present

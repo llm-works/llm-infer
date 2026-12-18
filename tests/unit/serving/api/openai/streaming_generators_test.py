@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 from appinfra.log import Logger
 from appinfra.runtime import ChanClosedError, StoppedError
 
-from llm_infer.response.parsers.think import ThinkTagNormalizer
+from llm_infer.response.parsers.think import ThinkStreamSeparator
 from llm_infer.schemas.openai import FinishReason
 from llm_infer.serving.api.openai.streaming_generators import (
     ChatStreamingGenerator,
@@ -104,6 +104,22 @@ async def _collect(generator: Any) -> list[str]:
     return [chunk async for chunk in generator]
 
 
+def _separator() -> ThinkStreamSeparator:
+    return ThinkStreamSeparator(["<think>", "<thinking>"], ["</think>", "</thinking>"])
+
+
+def _joined(events: list[str], field: str) -> str:
+    """Join one delta field over the stream's data events."""
+    parts = []
+    for event in events:
+        data = event.removeprefix("data: ").strip()
+        if not data or data == "[DONE]":
+            continue
+        delta = json.loads(data)["choices"][0]["delta"]
+        parts.append(delta.get(field) or "")
+    return "".join(parts)
+
+
 def _final_finish_reason(events: list[str]) -> str:
     """Return finish_reason from the last data event before [DONE]."""
     payload = json.loads(events[-2].removeprefix("data: ").strip())
@@ -121,12 +137,12 @@ class TestChatStreamingGenerator:
         self,
         chunks: list[StreamChunk] | None = None,
         raise_exc: Exception | None = None,
-        normalizer: ThinkTagNormalizer | None = None,
+        separator: ThinkStreamSeparator | None = None,
         max_tokens: int | None = None,
     ) -> ChatStreamingGenerator:
         ipc = _StubIPC(chunks=chunks, raise_exc=raise_exc)
         lg = MagicMock(spec=Logger)
-        return ChatStreamingGenerator(lg, "r1", "model", ipc, normalizer, max_tokens)
+        return ChatStreamingGenerator(lg, "r1", "model", ipc, separator, max_tokens)
 
     def test_basic_stream(self) -> None:
         chunks = [
@@ -148,21 +164,29 @@ class TestChatStreamingGenerator:
         assert "[DONE]" in result[-1]
         assert "assistant" in result[0]
 
-    def test_normalizer_buffers(self) -> None:
-        normalizer = ThinkTagNormalizer(
-            ["<think>", "<thinking>"], ["</think>", "</thinking>"]
-        )
+    def test_reasoning_streams_in_its_own_field(self) -> None:
         chunks = [
-            StreamChunk(id="r1", token="<th"),  # Buffered (too short)
-            StreamChunk(id="r1", token="inking>r</thinking>plenty more text"),
+            StreamChunk(id="r1", token="<th"),  # a tag split across tokens
+            StreamChunk(id="r1", token="inking>2+2, easy</thinking>"),
+            StreamChunk(id="r1", token="4 is the answer"),
             StreamChunk(id="r1", token="", is_final=True, finish_reason="stop"),
         ]
-        gen = self._make(chunks=chunks, normalizer=normalizer)
+        gen = self._make(chunks=chunks, separator=_separator())
         result = asyncio.run(_collect(gen.stream(_request())))
-        # First content chunk was buffered
-        # Subsequent chunks should appear after normalization
-        full = "".join(result)
-        assert "<think>" in full or "</think>" in full
+        assert _joined(result, "reasoning") == "2+2, easy"
+        assert _joined(result, "content") == "4 is the answer"
+        assert "<th" not in "".join(result)
+
+    def test_without_separator_content_passes_as_generated(self) -> None:
+        """Reasoning off: no splitting, the text goes out as the model wrote it."""
+        chunks = [
+            StreamChunk(id="r1", token="<think></think>4"),
+            StreamChunk(id="r1", token="", is_final=True, finish_reason="stop"),
+        ]
+        gen = self._make(chunks=chunks)
+        result = asyncio.run(_collect(gen.stream(_request())))
+        assert _joined(result, "content") == "<think></think>4"
+        assert _joined(result, "reasoning") == ""
 
     def test_timeout_emits_error_event(self) -> None:
         gen = self._make(raise_exc=TimeoutError("ipc timeout"))
@@ -252,23 +276,18 @@ class TestChatStreamingGenerator:
         assert len(result) == 4
 
     def test_create_content_chunk_buffered_returns_empty(self) -> None:
-        normalizer = ThinkTagNormalizer(
-            ["<think>", "<thinking>"], ["</think>", "</thinking>"]
-        )
-        gen = self._make(normalizer=normalizer)
-        # Short input gets buffered
-        result = gen.create_content_chunk("<th")
-        assert result == ""
+        gen = self._make(separator=_separator())
+        # A possible tag start is held back until the next token
+        assert gen.create_content_chunk("<th") == ""
 
-    def test_create_final_chunk_with_normalizer_flush(self) -> None:
-        normalizer = ThinkTagNormalizer(
-            ["<think>", "<thinking>"], ["</think>", "</thinking>"]
-        )
-        normalizer.process("<thi")  # Leave content in buffer
-        gen = self._make(normalizer=normalizer)
+    def test_final_chunk_flushes_held_back_reasoning(self) -> None:
+        separator = _separator()
+        separator.process("<think>short")  # held back: could be a tag start
+        gen = self._make(separator=separator)
         result = gen.create_final_chunk(FinishReason.STOP)
-        # Should contain the flushed content somewhere
-        assert "data:" in result
+        delta = json.loads(result.removeprefix("data: ").strip())["choices"][0]["delta"]
+        assert delta["reasoning"] == "short"
+        assert "content" not in delta
 
 
 # ---------------------------------------------------------------------------

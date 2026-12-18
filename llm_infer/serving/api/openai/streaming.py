@@ -86,7 +86,7 @@ def create_chat_chunk(
     model: str,
     created: int,
     content: str | None = None,
-    thinking: str | None = None,
+    reasoning: str | None = None,
     role: Role | None = None,
     finish_reason: FinishReason | None = None,
     tool_calls: list[dict[str, Any]] | None = None,
@@ -99,8 +99,7 @@ def create_chat_chunk(
         model: Model name for response.
         created: Unix timestamp.
         content: Main response content delta.
-        thinking: Thinking content delta (llm-infer extension, scaffolded for
-            future streaming separation - currently only used in non-streaming).
+        reasoning: Reasoning delta, separated from content.
         role: Message role (only set on first chunk).
         finish_reason: Finish reason (only set on final chunk).
         tool_calls: Tool calls (only set on final chunk when model calls tools).
@@ -108,7 +107,7 @@ def create_chat_chunk(
     """
     tool_call_deltas = _convert_tool_calls_to_deltas(tool_calls)
     delta = ChatCompletionChunkDelta(
-        role=role, content=content, thinking=thinking, tool_calls=tool_call_deltas
+        role=role, content=content, reasoning=reasoning, tool_calls=tool_call_deltas
     )
     return ChatCompletionChunk(
         id=request_id,

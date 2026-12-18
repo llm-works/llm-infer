@@ -107,8 +107,8 @@ and observability hooks:** see
 A single OpenAI-compatible HTTP server that dispatches to Ollama, vLLM,
 native torch, or PEFT — selected by one yaml key. This is a
 **devops wrapper**, not a serving platform: it unifies the *operator surface*
-(CLI, health, shutdown, model catalog, OpenAI API, `think`/`adapter` protocol
-extensions) across engines. Each engine keeps its own tuning knobs under a
+(CLI, health, shutdown, model catalog, OpenAI API with standard reasoning
+fields, `adapter` protocol extension) across engines. Each engine keeps its own tuning knobs under a
 shared outer envelope. Serves **one model per process**.
 
 ### Good fit
@@ -120,7 +120,7 @@ shared outer envelope. Serves **one model per process**.
   subprocess), native for experimentation, PEFT for PROMPT_TUNING adapters
   that vLLM doesn't support.
 - **Client code doesn't change when the backend changes** — same OpenAI
-  surface, same `think`/`adapter` extensions across engines.
+  surface, same reasoning fields and `adapter` extension across engines.
 - **Dev↔prod parity** — the yaml (with `-o key=value` overrides) is the same
   shape everywhere.
 
@@ -192,10 +192,11 @@ llm-infer serve --engine native --model-path /path/to/model # Native
 
 ### Protocol extensions
 
-The server extends OpenAI chat completions with `think` (reasoning content)
-and `adapter` (LoRA selection) request fields, mirrored back as `thinking` in
-the message and an `adapter` metadata block on the response. The client
-library passes these through as keyword arguments on `client.chat()`.
+Reasoning uses the standard fields: `reasoning_effort` on the request
+(`none` turns it off) and `reasoning` on the message and stream deltas; see
+[docs/api.md](docs/api.md). The one extension is `adapter` (LoRA selection), a
+request field mirrored back as an `adapter` metadata block on the response.
+The client library takes both as keyword arguments on `client.chat()`.
 
 ### API endpoints
 

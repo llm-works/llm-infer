@@ -39,15 +39,26 @@ class TestGeminiBackendThinkingNormalization:
         assert "think" not in payload  # think field should be removed
         backend.close()
 
-    def test_thinking_enabled_with_think_flag(self, mock_lg: Logger) -> None:
-        """Test think=True enables thinking (reasoning_effort: medium)."""
+    def test_reasoning_effort_level_passes_through(self, mock_lg: Logger) -> None:
         backend = GeminiBackend(mock_lg, "gemini")
         messages = [{"role": "user", "content": "Hi"}]
-        request = ChatRequest(messages=messages, model="gemini-2.5-flash", think=True)
+        request = ChatRequest(
+            messages=messages, model="gemini-2.5-flash", reasoning_effort="high"
+        )
         payload = backend._build_payload(request, messages, stream=False)
 
-        assert payload["reasoning_effort"] == "medium"
-        assert "think" not in payload  # think field should be removed
+        assert payload["reasoning_effort"] == "high"
+        backend.close()
+
+    def test_reasoning_effort_none_disables(self, mock_lg: Logger) -> None:
+        backend = GeminiBackend(mock_lg, "gemini")
+        messages = [{"role": "user", "content": "Hi"}]
+        request = ChatRequest(
+            messages=messages, model="gemini-2.5-flash", reasoning_effort="none"
+        )
+        payload = backend._build_payload(request, messages, stream=False)
+
+        assert payload["reasoning_effort"] == "none"
         backend.close()
 
     def test_explicit_reasoning_effort_not_overridden(self, mock_lg: Logger) -> None:
@@ -64,21 +75,19 @@ class TestGeminiBackendThinkingNormalization:
         assert payload["reasoning_effort"] == "high"
         backend.close()
 
-    def test_explicit_reasoning_effort_overrides_think_flag(
-        self, mock_lg: Logger
-    ) -> None:
-        """Test explicit reasoning_effort takes precedence over think flag."""
+    def test_field_wins_over_extra_reasoning_effort(self, mock_lg: Logger) -> None:
+        """A set `reasoning_effort` wins over a copy in `extra`."""
         backend = GeminiBackend(mock_lg, "gemini")
         messages = [{"role": "user", "content": "Hi"}]
         request = ChatRequest(
             messages=messages,
             model="gemini-2.5-flash",
-            think=True,
+            reasoning_effort="high",
             extra={"reasoning_effort": "low"},
         )
         payload = backend._build_payload(request, messages, stream=False)
 
-        assert payload["reasoning_effort"] == "low"
+        assert payload["reasoning_effort"] == "high"
         backend.close()
 
     def test_streaming_also_normalized(self, mock_lg: Logger) -> None:
@@ -139,8 +148,7 @@ class TestGeminiBackendVertexReasoningEffort:
         assert payload["reasoning_effort"] == "minimal"
         backend.close()
 
-    def test_enabled_thinking_still_medium_on_vertex(self, mock_lg: Logger) -> None:
-        """think=True still maps to medium regardless of provider surface."""
+    def test_enabled_reasoning_level_kept_on_vertex(self, mock_lg: Logger) -> None:
         backend = GeminiBackend(
             mock_lg,
             "vertex",
@@ -148,11 +156,27 @@ class TestGeminiBackendVertexReasoningEffort:
         )
         messages = [{"role": "user", "content": "Hi"}]
         request = ChatRequest(
-            messages=messages, model="google/gemini-2.5-flash", think=True
+            messages=messages,
+            model="google/gemini-2.5-flash",
+            reasoning_effort="medium",
         )
         payload = backend._build_payload(request, messages, stream=False)
 
         assert payload["reasoning_effort"] == "medium"
+        backend.close()
+
+    def test_reasoning_effort_none_uses_minimal_on_vertex(
+        self, mock_lg: Logger
+    ) -> None:
+        """An explicit "none" is the same as off: Vertex would reject it with 400."""
+        backend = GeminiBackend(mock_lg, "vertex", base_url=_VERTEX_BASE_URL)
+        messages = [{"role": "user", "content": "Hi"}]
+        request = ChatRequest(
+            messages=messages, model="google/gemini-2.5-flash", reasoning_effort="none"
+        )
+        payload = backend._build_payload(request, messages, stream=False)
+
+        assert payload["reasoning_effort"] == "minimal"
         backend.close()
 
     def test_ai_studio_keeps_none(self, mock_lg: Logger) -> None:

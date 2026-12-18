@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** reasoning uses the standard fields only. Requests send `reasoning_effort`
+  (`none` turns it off); a request with `think` is rejected. Responses and streams return
+  `reasoning` instead of `thinking`, and streams no longer carry `<think>` tags in `content`. The
+  Python client follows: `reasoning_effort=` and `ChatResponse.reasoning` replace `think=` and
+  `.thinking`. `ThinkTagNormalizer` is removed.
+- CLI: `query --no-stream` sends the same chat-completions request as streaming, so `--system`,
+  `--effort` and the model's chat template apply, and `--repetition-penalty` is sent as
+  `frequency_penalty`.
+
 ### Added
 
 - Client: `Factory.scripted()` returns an `LLMClient` that answers from a script (responses,

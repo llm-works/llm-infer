@@ -283,8 +283,9 @@ def chat_request_to_internal(
     model_config: ModelConfig | None = None,
 ) -> InternalRequest:
     """Convert OpenAI chat completion request to internal request format."""
-    think_suffix = _get_think_suffix(body.think, model_config)
-    system_prompt = _get_system_prompt(body.think, model_config)
+    think = body.reasoning_requested
+    think_suffix = _get_think_suffix(think, model_config)
+    system_prompt = _get_system_prompt(think, model_config)
     prompt, messages = _build_messages_with_injections(
         body, think_suffix, system_prompt
     )
@@ -307,10 +308,22 @@ def chat_request_to_internal(
         tool_choice=tool_choice_to_dict(body.tool_choice),
         response_format=response_format_to_dict(body.response_format),
         chat_template_kwargs=_get_chat_template_kwargs(
-            body.think, model_config, body.chat_template_kwargs
+            think, model_config, body.chat_template_kwargs
         ),
-        extra_body=body.model_extra or None,
+        extra_body=_chat_extra_body(body),
     )
+
+
+def _chat_extra_body(body: ChatCompletionRequest) -> dict[str, Any] | None:
+    """Return the fields forwarded to the backend as given.
+
+    reasoning_effort is declared (llm-infer turns reasoning on or off by it)
+    and forwarded too, for backends that use the level itself.
+    """
+    extra = dict(body.model_extra or {})
+    if body.reasoning_effort is not None:
+        extra["reasoning_effort"] = body.reasoning_effort
+    return extra or None
 
 
 def completion_request_to_internal(

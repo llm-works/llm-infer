@@ -26,7 +26,6 @@ Advanced API (for customization):
 
 Utilities:
     - extract_thinking: Extract thinking content from complete text
-    - ThinkTagNormalizer: Normalize think tag variants
     - ThinkStreamSeparator: Route tokens to thinking/content fields
     - LatexConverter: Low-level LaTeX to Unicode conversion
     - Utf8StreamBuffer: Handle incomplete UTF-8 sequences
@@ -68,7 +67,6 @@ from .parsers import (
     CodeBlockParser,
     LatexTransformer,
     ThinkStreamSeparator,
-    ThinkTagNormalizer,
     ThinkTagParser,
     extract_thinking,
 )
@@ -106,7 +104,6 @@ __all__ = [
     "create_default_parser",
     # --- Utilities ---
     "extract_thinking",
-    "ThinkTagNormalizer",
     "ThinkStreamSeparator",
     "LatexConverter",
     "Utf8StreamBuffer",

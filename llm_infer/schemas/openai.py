@@ -28,6 +28,10 @@ class FinishReason(StrEnum):
     TOOL_CALLS = "tool_calls"
 
 
+# OpenAI's reasoning_effort levels, plus vLLM's max
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+
 # =============================================================================
 # Tool/Function Calling Types
 # =============================================================================
@@ -200,11 +204,10 @@ class ChatMessage(BaseModel):
         None,
         description="ID of the tool call this message responds to (tool messages only)",
     )
-    # llm-infer extension: separated thinking content
-    thinking: str | None = Field(
+    reasoning: str | None = Field(
         None,
-        description="Thinking/reasoning content extracted from <think> blocks "
-        "(llm-infer extension, only present in assistant messages when think mode is active)",
+        description="The model's reasoning, separated from content (assistant "
+        "messages, when reasoning is on)",
     )
 
 
@@ -264,8 +267,8 @@ class ChatCompletionRequest(BaseModel):
         "(valid JSON), or 'json_schema' (strict schema enforcement)",
     )
 
-    # Merged with the model's kwargs; think overrides enable_thinking when the
-    # model config sets it
+    # Merged with the model's kwargs; reasoning_effort overrides enable_thinking
+    # when the model config sets it
     chat_template_kwargs: dict[str, Any] | None = None
 
     # llm-infer extension: LoRA adapter selection
@@ -274,19 +277,28 @@ class ChatCompletionRequest(BaseModel):
         description="LoRA adapter key to use for this request (llm-infer extension)",
     )
 
-    # llm-infer extension: Think mode control
-    think: bool | None = Field(
+    reasoning_effort: ReasoningEffort | None = Field(
         None,
-        description="Enable/disable think mode. When None, uses model config default. "
-        "Server injects model-appropriate suffix and normalizes output tags to "
-        "canonical form from model config (llm-infer extension)",
+        description="'none' turns reasoning off, any other level turns it on; unset "
+        "uses the model config's default. Local models switch reasoning on or off "
+        "only, so the level beyond that is not used.",
     )
+
+    @property
+    def reasoning_requested(self) -> bool | None:
+        """Whether the request turns reasoning on or off; None leaves the model default."""
+        if self.reasoning_effort is None:
+            return None
+        return self.reasoning_effort != "none"
 
     @model_validator(mode="after")
     def validate_unsupported(self) -> "ChatCompletionRequest":
         """Reject requests with unsupported features that would silently fail."""
         if self.n != 1:
             raise ValueError("Only n=1 is supported")
+        # Would be forwarded as an unknown field, and Ollama reads it as its own switch
+        if "think" in (self.model_extra or {}):
+            raise ValueError("'think' was replaced by 'reasoning_effort'")
         return self
 
     @model_validator(mode="after")
@@ -383,8 +395,7 @@ class ChatCompletionChunkDelta(BaseModel):
     role: Role | None = None
     content: str | None = None
     tool_calls: list[ToolCallDelta] | None = None
-    # llm-infer extension: separated thinking content
-    thinking: str | None = None
+    reasoning: str | None = None
 
 
 class ChatCompletionChunkChoice(BaseModel):

@@ -31,7 +31,20 @@ from llm_infer.schemas.openai import ChatCompletionRequest, ChatMessage, Role
 
 | Schema | Description |
 |--------|-------------|
-| `ChatMessage` | A single chat message with `role`, `content`, optional `name`, and `thinking` |
+| `ChatMessage` | A single chat message with `role`, `content`, optional `name`, and `reasoning` |
+
+### Reasoning
+
+Reasoning uses the standard fields:
+
+| Field | Location | Description |
+|-------|----------|-------------|
+| `reasoning_effort` | `ChatCompletionRequest` | `none` turns reasoning off; `minimal`, `low`, `medium`, `high`, `xhigh`, `max` turn it on. Unset: the model config's default. Also forwarded to the backend as given. |
+| `reasoning` | `ChatMessage` | The model's reasoning, separated from `content` |
+| `reasoning` | `ChatCompletionChunkDelta` | Streamed reasoning; `content` carries only the answer |
+
+Local models switch reasoning on or off only; the level beyond that is not used. A request with
+the former `think` field is rejected.
 
 ### llm-infer Protocol Extensions
 
@@ -40,13 +53,11 @@ These fields extend the standard OpenAI API:
 **Request fields** (in `ChatCompletionRequest`):
 | Field | Type | Description |
 |-------|------|-------------|
-| `think` | `bool \| None` | Enable thinking mode (returns reasoning in separate field) |
 | `adapter` | `str \| None` | LoRA adapter key to use for this request |
 
 **Response fields**:
 | Field | Location | Description |
 |-------|----------|-------------|
-| `thinking` | `ChatMessage` | Extracted reasoning content from `<think>` blocks |
 | `adapter` | `ChatCompletionResponse` | Adapter metadata (requested, actual, fallback, mtime, md5) |
 
 ### Chat Completions (Non-Streaming)
