@@ -23,6 +23,7 @@ def _make_tool(effort: str | None = None) -> QueryTool:
         max_tokens=64,
         temperature=0.7,
         top_p=1.0,
+        top_k=0,
         repetition_penalty=1.0,
         effort=effort,
     )
@@ -65,6 +66,42 @@ def test_effort_sent_as_reasoning_effort(effort: str | None) -> None:
     payload = _make_tool(effort)._build_streaming_payload("hi")
     assert payload.get("reasoning_effort") == effort
     assert "think" not in payload
+
+
+def _no_stream_tool(
+    effort: str | None, reply: dict[str, Any]
+) -> tuple[QueryTool, MagicMock]:
+    tool = _make_tool(effort)
+    args = tool._parsed_args
+    args.health, args.json, args.no_stream, args.raw = False, False, True, True
+    args.stdin, args.prompt, args.host, args.port = False, "hi", "h", 1
+    send = MagicMock(return_value={"choices": [{"message": reply}]})
+    tool._send_request = send  # type: ignore[method-assign]
+    return tool, send
+
+
+def test_no_stream_sends_the_effort_to_chat_completions() -> None:
+    tool, send = _no_stream_tool("none", {"content": "a"})
+    assert tool.run() == 0
+    url, payload = send.call_args.args
+    assert url.endswith("/v1/chat/completions")
+    assert payload["reasoning_effort"] == "none"
+    assert payload["stream"] is False
+
+
+@pytest.mark.parametrize(("top_k", "sent"), [(40, 40), (0, None)])
+def test_top_k_sent_when_set(top_k: int, sent: int | None) -> None:
+    tool = _make_tool()
+    tool._parsed_args.top_k = top_k
+    assert tool._build_streaming_payload("hi").get("top_k") == sent
+
+
+def test_no_stream_shows_reasoning_as_a_think_block(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    tool, _ = _no_stream_tool("medium", {"reasoning": "r", "content": "a"})
+    assert tool.run() == 0
+    assert capsys.readouterr().out.strip() == "<think>r</think>a"
 
 
 def _chunk(**delta: Any) -> bytes:

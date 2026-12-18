@@ -123,11 +123,6 @@ class ChatRequest:
     # Assigned by the framework for log correlation. Do not set manually.
     id: str = field(default_factory=_gen_req_id)
 
-    @property
-    def reasoning_on(self) -> bool:
-        """Whether the request turns reasoning on (any level but "none")."""
-        return self.reasoning_effort not in (None, "none")
-
 
 @dataclass
 class AdapterInfo:

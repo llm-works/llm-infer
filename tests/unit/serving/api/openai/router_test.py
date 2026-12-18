@@ -79,8 +79,17 @@ def test_build_completion_usage_none_tokens() -> None:
 
 
 class TestSeparator:
-    def test_no_model_config(self) -> None:
-        assert _create_separator(True, None) is None
+    def test_no_model_config_uses_default_tags(self) -> None:
+        """Same resolution as the blocking path: reasoning on, default tags."""
+        separator = _create_separator(True, None)
+        assert separator is not None
+        reasoning, content = separator.process("<thinking>r</thinking>answer")
+        rest_reasoning, rest_content = separator.flush()
+        assert (reasoning + rest_reasoning, content + rest_content) == ("r", "answer")
+
+    def test_no_model_config_reasoning_off(self) -> None:
+        assert _create_separator(None, None) is None
+        assert _create_separator(False, None) is None
 
     def test_think_disabled(self) -> None:
         cfg = MagicMock()

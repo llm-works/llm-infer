@@ -68,12 +68,9 @@ def _create_separator(
     think: bool | None, model_config: ModelConfig | None
 ) -> ThinkStreamSeparator | None:
     """Create the stream's reasoning separator if reasoning is on."""
-    if not model_config:
-        return None
     if not resolve_think_mode(think, model_config):
         return None
-    think_config = model_config.think
-    return ThinkStreamSeparator(think_config.tags_open, think_config.tags_close)
+    return ThinkStreamSeparator(*_get_think_tags(model_config))
 
 
 def _get_think_tags(

@@ -3,23 +3,13 @@
 
 """Unit tests for client types."""
 
-import pytest
-
-from llm_infer.client import ChatRequest, ChatResponse
+from llm_infer.client import ChatResponse
 from llm_infer.schemas.openai import (
     ChatCompletionUsage,
     FinishReason,
     FunctionCall,
     ToolCall,
 )
-
-
-@pytest.mark.parametrize(
-    ("effort", "on"),
-    [(None, False), ("none", False), ("minimal", True), ("high", True)],
-)
-def test_chat_request_reasoning_on(effort: str | None, on: bool) -> None:
-    assert ChatRequest(messages=[], reasoning_effort=effort).reasoning_on is on  # type: ignore[arg-type]
 
 
 class TestChatResponse:

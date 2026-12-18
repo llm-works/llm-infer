@@ -117,17 +117,6 @@ class QueryTool(Tool):
             return None
         return prompt
 
-    def _build_payload(self, prompt: str) -> dict:
-        """Build request payload."""
-        return {
-            "prompt": prompt,
-            "max_tokens": self.args.max_tokens,
-            "temperature": self.args.temperature,
-            "top_p": self.args.top_p,
-            "top_k": self.args.top_k,
-            "repetition_penalty": self.args.repetition_penalty,
-        }
-
     def _send_request(self, url: str, payload: dict) -> dict | None:
         """Send request to server. Returns response dict or None on error."""
         self.lg.debug("sending request", extra={"url": url, "payload": payload})
@@ -177,6 +166,8 @@ class QueryTool(Tool):
             "frequency_penalty": (self.args.repetition_penalty - 1.0) * 2,
             "stream": True,
         }
+        if self.args.top_k:  # 0 leaves it to the model
+            payload["top_k"] = self.args.top_k
 
         if self.args.effort is not None:
             payload["reasoning_effort"] = self.args.effort
@@ -344,21 +335,20 @@ class QueryTool(Tool):
         print(json.dumps(data, indent=2))
         return 0
 
-    def _legacy_request(self, prompt: str) -> int:
-        """Send legacy non-streaming request to /generate endpoint."""
-        url = f"http://{self.args.host}:{self.args.port}/generate"
-        data = self._send_request(url, self._build_payload(prompt))
+    def _chat_request(self, prompt: str) -> int:
+        """Send a non-streaming chat request and print the reply."""
+        url = f"http://{self.args.host}:{self.args.port}/v1/chat/completions"
+        data = self._send_request(url, self._build_chat_payload(prompt))
         if data is None:
             return 1
 
-        self.lg.debug(
-            "response received",
-            extra={
-                "prompt_tokens": data.get("prompt_tokens", 0),
-                "completion_tokens": data.get("completion_tokens", 0),
-            },
-        )
-        print(f"\n{data['text']}")
+        message = (data.get("choices") or [{}])[0].get("message") or {}
+        processor = self._create_processor()
+        self._in_reasoning = False
+        print()
+        self._emit(self._display_text(message), processor)
+        self._flush_stream(Utf8StreamBuffer(), processor)
+        print()
         return 0
 
     def run(self, **kwargs: Any) -> int:
@@ -373,7 +363,7 @@ class QueryTool(Tool):
             return self._json_request(prompt)
         if not self.args.no_stream:
             return self._stream_request(prompt)
-        return self._legacy_request(prompt)
+        return self._chat_request(prompt)
 
     def _check_health(self) -> int:
         """Check server health."""

@@ -330,6 +330,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
             self._apply_tool_choice(request_kwargs, request.tool_choice)
 
         extra = dict(request.extra) if request.extra else {}
+        effort = _resolve_reasoning_effort(request.reasoning_effort, extra)
         self._apply_response_format(request_kwargs, extra)
 
         request_kwargs.update(
@@ -337,7 +338,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         )
 
         # Apply extended thinking after extra merge so max_tokens from extra is used
-        if request.reasoning_on:
+        if effort not in (None, "none"):
             self._apply_extended_thinking(request_kwargs)
 
         return request_kwargs
@@ -748,6 +749,24 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
             "tool_use": FinishReason.TOOL_CALLS,
         }
         return mapping.get(stop_reason, stop_reason)
+
+
+def _resolve_reasoning_effort(typed: str | None, extra: dict[str, Any]) -> Any:
+    """Return the request's level: typed if set, else extra's; remove it from extra.
+
+    The SDK has no reasoning_effort parameter, so the key is never sent on. A
+    top-level extra key wins over one in extra_body, as on OpenAI-compatible
+    backends.
+    """
+    effort = extra.pop("reasoning_effort", None)
+    body = extra.get("extra_body")
+    if isinstance(body, dict) and "reasoning_effort" in body:
+        body = dict(body)  # the caller's dict stays as given
+        nested = body.pop("reasoning_effort")
+        extra["extra_body"] = body
+        if effort is None:
+            effort = nested
+    return typed if typed is not None else effort
 
 
 class _StreamState:

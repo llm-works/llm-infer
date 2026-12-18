@@ -269,6 +269,40 @@ def test_chat_think_mode_uses_extra_max_tokens(
     assert call_kwargs["thinking"]["budget_tokens"] == 1600
 
 
+@pytest.mark.parametrize(
+    ("typed", "extra", "thinks"),
+    [
+        (None, {"reasoning_effort": "high"}, True),
+        (None, {"extra_body": {"reasoning_effort": "high", "x": 1}}, True),
+        ("none", {"reasoning_effort": "high"}, False),
+        ("high", {"reasoning_effort": "none"}, True),
+    ],
+)
+def test_chat_reasoning_effort_from_extra(
+    mock_anthropic: Any,
+    mock_lg: Logger,
+    typed: str | None,
+    extra: dict[str, Any],
+    thinks: bool,
+) -> None:
+    """A typed level wins; otherwise extra's applies, and the key is not sent on."""
+    backend = _make_backend(mock_anthropic, mock_lg)
+    backend._client.messages.create.return_value = _mock_response()
+    request = ChatRequest(
+        messages=[{"role": "user", "content": "hi"}],
+        reasoning_effort=typed,  # type: ignore[arg-type]
+        max_tokens=4096,
+        extra=extra,
+    )
+    backend.chat(request)
+
+    call_kwargs = backend._client.messages.create.call_args[1]
+    assert ("thinking" in call_kwargs) is thinks
+    assert "reasoning_effort" not in call_kwargs
+    assert "reasoning_effort" not in call_kwargs.get("extra_body", {})
+    assert request.extra == extra  # the caller's dicts are not changed
+
+
 def test_chat_adapter_param_ignored(mock_anthropic: Any, mock_lg: Logger) -> None:
     """Adapter param is silently ignored for Anthropic."""
     backend = _make_backend(mock_anthropic, mock_lg)
