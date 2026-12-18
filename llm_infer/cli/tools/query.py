@@ -69,7 +69,8 @@ class QueryTool(Tool):
         parser.add_argument(
             "--raw",
             action="store_true",
-            help="Raw output (no LaTeX conversion or think tag styling)",
+            help="Raw output: no LaTeX conversion or styling; reasoning is shown "
+            "between <think> tags",
         )
 
     def _add_prompt_args(self, parser: argparse.ArgumentParser) -> None:
