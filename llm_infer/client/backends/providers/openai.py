@@ -421,7 +421,6 @@ class OpenAICompatibleBackend(AsyncRequestTrackingMixin, Backend):
             # Request usage stats in final chunk. May break non-compliant backends
             # that reject unknown params, but required for billing/cost tracking.
             payload["stream_options"] = {"include_usage": True}
-        self._add_optional_params(payload, request)
         # Add extra params, filtering out reserved keys to prevent override
         if request.extra:
             # Extract extra_body contents as top-level keys (OpenAI SDK convention);
@@ -436,6 +435,8 @@ class OpenAICompatibleBackend(AsyncRequestTrackingMixin, Backend):
                         if v is not None and k not in self._RESERVED_KEYS
                     }
                 )
+        # After extra, so a typed field that is set wins over extra's copy of it
+        self._add_optional_params(payload, request)
         return payload
 
     def _add_optional_params(

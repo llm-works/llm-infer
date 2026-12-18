@@ -193,6 +193,9 @@ The level is sent as given to OpenAI-compatible backends; Anthropic maps any lev
 extended thinking, and Gemini maps `"none"` to what its surface accepts for off. The client reads
 `reasoning`, or `reasoning_content` from backends that still use that name.
 
+The levels are OpenAI's plus vLLM's `max`; each provider and model accepts a subset (Vertex:
+`minimal` to `high`), and a level it doesn't accept fails with that provider's HTTP 400.
+
 ### Tool Calling
 
 ```python
@@ -334,7 +337,7 @@ The client facade that delegates to backend implementations. Create instances us
 | `max_tokens` | `int \| None` | `None` | Maximum tokens to generate |
 | `system` | `str \| None` | `None` | System prompt |
 | `adapter` | `str \| None` | `None` | LoRA adapter name (OpenAI-compatible only) |
-| `reasoning_effort` | `str \| None` | `None` | `"none"` turns reasoning off; `minimal` to `xhigh` turn it on |
+| `reasoning_effort` | `str \| None` | `None` | `"none"` turns reasoning off; `minimal` to `max` turn it on |
 | `tools` | `list[dict] \| None` | `None` | Tool definitions |
 | `tool_choice` | `str \| dict \| None` | `None` | Tool use control |
 

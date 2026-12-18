@@ -14,9 +14,9 @@ import yaml
 class ThinkConfig:
     """Configuration for thinking mode behavior.
 
-    The first tag in tags_open/tags_close is canonical - server normalizes
-    all variant tags to the first one. E.g., if tags_open=["<think>", "<thinking>"],
-    any "<thinking>" in model output is replaced with "<think>".
+    tags_open/tags_close mark where reasoning starts and ends in the model's
+    output; any of them matches, and the server returns the text between them
+    as `reasoning`.
     """
 
     default: bool = False

@@ -80,7 +80,7 @@ class StreamingGenerator(ABC):
         """Create SSE event for a content token.
 
         Returns SSE-formatted string, or empty string if content is buffered
-        (e.g., by a normalizer waiting for complete tags).
+        (e.g., by the reasoning separator waiting for a complete tag).
         """
 
     @abstractmethod

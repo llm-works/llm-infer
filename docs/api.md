@@ -39,11 +39,12 @@ Reasoning uses the standard fields:
 
 | Field | Location | Description |
 |-------|----------|-------------|
-| `reasoning_effort` | `ChatCompletionRequest` | `none` turns reasoning off; `minimal`, `low`, `medium`, `high`, `xhigh` turn it on. Unset: the model config's default. Also forwarded to the backend as given. |
+| `reasoning_effort` | `ChatCompletionRequest` | `none` turns reasoning off; `minimal`, `low`, `medium`, `high`, `xhigh`, `max` turn it on. Unset: the model config's default. Also forwarded to the backend as given. |
 | `reasoning` | `ChatMessage` | The model's reasoning, separated from `content` |
 | `reasoning` | `ChatCompletionChunkDelta` | Streamed reasoning; `content` carries only the answer |
 
-Local models switch reasoning on or off only; the level beyond that is not used.
+Local models switch reasoning on or off only; the level beyond that is not used. A request with
+the former `think` field is rejected.
 
 ### llm-infer Protocol Extensions
 

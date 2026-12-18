@@ -10,12 +10,13 @@ import sys
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, get_args
 
 from appinfra.app.tools import Tool, ToolConfig
 
 from ...response import ResponseProcessor, TerminalResolver
 from ...response.utf8 import Utf8StreamBuffer
+from ...schemas.openai import ReasoningEffort
 from .http_get import get_json
 
 
@@ -74,16 +75,25 @@ class QueryTool(Tool):
     def _add_prompt_args(self, parser: argparse.ArgumentParser) -> None:
         """Add prompt configuration arguments."""
         parser.add_argument("--system", "-s", type=str, help="System prompt to prepend")
-        think_group = parser.add_mutually_exclusive_group()
-        think_group.add_argument(
-            "--think",
-            action="store_true",
-            help="Turn reasoning on (sends reasoning_effort: medium)",
+        effort_group = parser.add_mutually_exclusive_group()
+        effort_group.add_argument(
+            "--effort",
+            choices=get_args(ReasoningEffort),
+            help="Reasoning level, sent as reasoning_effort ('none' turns it off)",
         )
-        think_group.add_argument(
+        effort_group.add_argument(
+            "--think",
+            dest="effort",
+            action="store_const",
+            const="medium",
+            help="Turn reasoning on (same as --effort medium)",
+        )
+        effort_group.add_argument(
             "--no-think",
-            action="store_true",
-            help="Turn reasoning off (sends reasoning_effort: none)",
+            dest="effort",
+            action="store_const",
+            const="none",
+            help="Turn reasoning off (same as --effort none)",
         )
 
     def add_args(self, parser: argparse.ArgumentParser) -> None:
@@ -149,14 +159,6 @@ class QueryTool(Tool):
         """Get system prompt from CLI args. Server handles model-based prompts."""
         return str(self.args.system) if self.args.system else None
 
-    def _get_think_flag(self) -> bool | None:
-        """Get think flag value from args. Returns None if neither flag is set."""
-        if self.args.think:
-            return True
-        if self.args.no_think:
-            return False
-        return None
-
     def _build_streaming_payload(self, prompt: str) -> dict:
         """Build streaming chat completions payload."""
         messages = []
@@ -175,9 +177,8 @@ class QueryTool(Tool):
             "stream": True,
         }
 
-        think = self._get_think_flag()
-        if think is not None:
-            payload["reasoning_effort"] = "medium" if think else "none"
+        if self.args.effort is not None:
+            payload["reasoning_effort"] = self.args.effort
 
         return payload
 

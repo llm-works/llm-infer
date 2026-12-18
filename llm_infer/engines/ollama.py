@@ -92,7 +92,7 @@ def _ollama_finish_reason(data: dict[str, Any], has_tool_calls: bool) -> FinishR
 def _add_ollama_extra_body(
     payload: dict[str, Any], extra_body: dict[str, Any] | None
 ) -> None:
-    """Forward request fields llm-infer does not interpret to Ollama.
+    """Forward the request's backend fields (`extra_body`) to Ollama.
 
     Ollama reads sampling settings (min_p, ...) from `options`, which llm-infer
     always generates, so a caller's `options` are merged into it; the keys
@@ -531,7 +531,7 @@ class OllamaEngine(RemoteEngine):
             tools: List of tool definitions for function calling.
             tool_choice: Controls tool usage ("auto", "none", "required", or specific).
             response_format: Structured output format (json_object or json_schema).
-            extra_body: Request fields llm-infer does not interpret, sent as given.
+            extra_body: Request fields for the backend, sent as given.
 
         Returns:
             Dict with "content" and "finish_reason", plus "tool_calls" when the

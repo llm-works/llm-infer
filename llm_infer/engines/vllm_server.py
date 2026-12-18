@@ -1094,7 +1094,7 @@ class VLLMServerEngine(RemoteEngine):
 
         Args:
             lora_request: LoRA adapter request (uses adapter name as model field).
-            extra_body: Request fields llm-infer does not interpret, sent as given.
+            extra_body: Request fields for the backend, sent as given.
 
         Returns:
             Generated text string, or dict with "content" and "tool_calls" when

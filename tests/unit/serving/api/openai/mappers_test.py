@@ -425,6 +425,7 @@ class TestChatRequestToInternal:
             ("medium", True),
             ("high", True),
             ("xhigh", True),
+            ("max", True),
             (None, None),
         ],
     )
@@ -439,7 +440,7 @@ class TestChatRequestToInternal:
     def test_unknown_reasoning_effort_rejected(self) -> None:
         with pytest.raises(ValidationError):
             ChatCompletionRequest(
-                model="m", messages=[_msg("user", "hi")], reasoning_effort="max"
+                model="m", messages=[_msg("user", "hi")], reasoning_effort="ultra"
             )
 
     def test_reasoning_effort_none_overrides_model_default(self) -> None:
@@ -472,15 +473,10 @@ class TestChatRequestToInternal:
         result = chat_request_to_internal(body, "r1")
         assert result.extra_body == {"min_p": 0.05, "reasoning_effort": "low"}
 
-    def test_think_is_no_longer_interpreted(self) -> None:
-        """`think` is an unknown field now: forwarded as given, reasoning untouched."""
-        cfg = _model_cfg(enable_suffix=" /think", disable_suffix=" /no_think")
-        body = ChatCompletionRequest(
-            model="m", messages=[_msg("user", "hi")], think=True
-        )
-        result = chat_request_to_internal(body, "r1", cfg)
-        assert result.prompt == "hi /no_think"
-        assert result.extra_body == {"think": True}
+    def test_think_is_rejected(self) -> None:
+        """`think` is not forwarded: Ollama would read it as its own reasoning switch."""
+        with pytest.raises(ValidationError, match="reasoning_effort"):
+            ChatCompletionRequest(model="m", messages=[_msg("user", "hi")], think=True)
 
     def test_unset_sampling_takes_openai_defaults(self) -> None:
         """temperature/top_p default as in the OpenAI API; top_k is left to the model."""

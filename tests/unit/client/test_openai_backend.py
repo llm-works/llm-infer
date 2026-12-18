@@ -190,6 +190,19 @@ class TestOpenAICompatibleBackendHelpers:
         assert payload["response_format"] == {"type": "json_object"}
         backend.close()
 
+    def test_build_payload_extra_body_cannot_override_reasoning_effort(
+        self, mock_lg: Logger
+    ) -> None:
+        backend = OpenAICompatibleBackend(mock_lg, "test")
+        request = ChatRequest(
+            messages=[],
+            reasoning_effort="none",
+            extra={"extra_body": {"reasoning_effort": "high"}},
+        )
+        payload = backend._build_payload(request, [], stream=False)
+        assert payload["reasoning_effort"] == "none"
+        backend.close()
+
     def test_build_payload_extra_filters_none_values(self, mock_lg: Logger) -> None:
         """Test extra filters out None values."""
         backend = OpenAICompatibleBackend(mock_lg, "test")

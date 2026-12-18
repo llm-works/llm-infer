@@ -16,7 +16,7 @@ from llm_infer.cli.tools.query import QueryTool
 from llm_infer.response.utf8 import Utf8StreamBuffer
 
 
-def _make_tool(think: bool = False, no_think: bool = False) -> QueryTool:
+def _make_tool(effort: str | None = None) -> QueryTool:
     tool = QueryTool.__new__(QueryTool)
     tool._parsed_args = argparse.Namespace(
         system=None,
@@ -24,22 +24,46 @@ def _make_tool(think: bool = False, no_think: bool = False) -> QueryTool:
         temperature=0.7,
         top_p=1.0,
         repetition_penalty=1.0,
-        think=think,
-        no_think=no_think,
+        effort=effort,
     )
     tool._logger = MagicMock()
     return tool
 
 
+def _parse(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    QueryTool._add_prompt_args(MagicMock(), parser)
+    return parser.parse_args(list(argv))
+
+
 @pytest.mark.parametrize(
-    ("flags", "expected"),
-    [({"think": True}, "medium"), ({"no_think": True}, "none"), ({}, None)],
+    ("argv", "expected"),
+    [
+        (["--think"], "medium"),
+        (["--no-think"], "none"),
+        (["--effort", "high"], "high"),
+        (["--effort", "minimal"], "minimal"),
+        ([], None),
+    ],
 )
-def test_think_flags_send_reasoning_effort(
-    flags: dict[str, bool], expected: str | None
-) -> None:
-    payload = _make_tool(**flags)._build_streaming_payload("hi")
-    assert payload.get("reasoning_effort") == expected
+def test_reasoning_flags_set_the_effort(argv: list[str], expected: str | None) -> None:
+    assert _parse(*argv).effort == expected
+
+
+def test_effort_rejects_an_unknown_level() -> None:
+    with pytest.raises(SystemExit):
+        _parse("--effort", "ultra")
+
+
+def test_effort_flags_are_mutually_exclusive() -> None:
+    with pytest.raises(SystemExit):
+        _parse("--think", "--effort", "low")
+
+
+@pytest.mark.parametrize("effort", ["high", "none", None])
+def test_effort_sent_as_reasoning_effort(effort: str | None) -> None:
+    payload = _make_tool(effort)._build_streaming_payload("hi")
+    assert payload.get("reasoning_effort") == effort
     assert "think" not in payload
 
 

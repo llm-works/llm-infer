@@ -75,8 +75,8 @@ class TestGeminiBackendThinkingNormalization:
         assert payload["reasoning_effort"] == "high"
         backend.close()
 
-    def test_extra_reasoning_effort_wins_over_the_field(self, mock_lg: Logger) -> None:
-        """`extra` is applied after the request's fields, as for other keys."""
+    def test_field_wins_over_extra_reasoning_effort(self, mock_lg: Logger) -> None:
+        """`reasoning_effort` is reserved: `extra` cannot override it."""
         backend = GeminiBackend(mock_lg, "gemini")
         messages = [{"role": "user", "content": "Hi"}]
         request = ChatRequest(
@@ -87,7 +87,7 @@ class TestGeminiBackendThinkingNormalization:
         )
         payload = backend._build_payload(request, messages, stream=False)
 
-        assert payload["reasoning_effort"] == "low"
+        assert payload["reasoning_effort"] == "high"
         backend.close()
 
     def test_streaming_also_normalized(self, mock_lg: Logger) -> None:

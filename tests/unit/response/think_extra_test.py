@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright 2026 The llm-infer Authors
 
-"""Unit tests for ThinkTagNormalizer, ThinkStreamSeparator, and extract_thinking.
+"""Unit tests for ThinkStreamSeparator and extract_thinking.
 
 The existing think_parser_test.py covers ThinkTagParser only. This file
 covers the other classes/functions in the same module.
@@ -11,71 +11,8 @@ from __future__ import annotations
 
 from llm_infer.response.parsers.think import (
     ThinkStreamSeparator,
-    ThinkTagNormalizer,
     extract_thinking,
 )
-
-# ---------------------------------------------------------------------------
-# ThinkTagNormalizer
-# ---------------------------------------------------------------------------
-
-
-class TestThinkTagNormalizer:
-    def test_no_variants_passthrough(self) -> None:
-        """When there's only one tag (canonical), input is normalized + buffered."""
-        n = ThinkTagNormalizer(["<think>"], ["</think>"])
-        # The buffer keeps canonical-tag-length at the end for safety,
-        # so process() output may be partial. flush() returns the rest.
-        out = n.process("hello world body extra") + n.flush()
-        assert out == "hello world body extra"
-
-    def test_no_tags_at_all_passthrough(self) -> None:
-        """Empty tag lists -> fast path returns text unchanged."""
-        n = ThinkTagNormalizer([], [])
-        assert n.process("hello") == "hello"
-        assert n.flush() == ""
-
-    def test_normalizes_variant_open_tag(self) -> None:
-        n = ThinkTagNormalizer(["<think>", "<thinking>"], ["</think>", "</thinking>"])
-        # Need enough text to flush past _variant_max_len buffer
-        out = n.process("<thinking>hello</thinking> world extra")
-        out += n.flush()
-        assert "<think>" in out
-        assert "</think>" in out
-        assert "<thinking>" not in out
-        assert "</thinking>" not in out
-
-    def test_normalizes_variant_close_tag(self) -> None:
-        n = ThinkTagNormalizer(["<think>", "<thinking>"], ["</think>", "</thinking>"])
-        out = n.process("<think>hi</thinking> done with this") + n.flush()
-        assert "</think>" in out
-        assert "</thinking>" not in out
-
-    def test_streaming_buffers_short_input(self) -> None:
-        """Input shorter than variant_max_len is fully buffered."""
-        n = ThinkTagNormalizer(["<think>", "<thinking>"], ["</think>", "</thinking>"])
-        # "<th" is shorter than <thinking> -> buffered
-        assert n.process("<th") == ""
-        # Subsequent input completes the tag
-        out = n.process("inking>hello world body more body</thinking>")
-        out += n.flush()
-        assert "<think>" in out
-        assert "</think>" in out
-
-    def test_flush_with_empty_buffer(self) -> None:
-        n = ThinkTagNormalizer(["<think>", "<thinking>"], ["</think>", "</thinking>"])
-        n.process("hello world this is plenty of text")
-        n.flush()
-        assert n.flush() == ""
-
-    def test_flush_normalizes_remainder(self) -> None:
-        n = ThinkTagNormalizer(["<think>", "<thinking>"], ["</think>", "</thinking>"])
-        n.process("body content here is more")
-        # Whatever's left in buffer at flush is normalized
-        result = n.process("<thinking>") + n.flush()
-        assert "<think>" in result
-        assert "<thinking>" not in result
-
 
 # ---------------------------------------------------------------------------
 # ThinkStreamSeparator

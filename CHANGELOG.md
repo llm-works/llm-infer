@@ -10,9 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Breaking:** reasoning uses the standard fields only. Requests send `reasoning_effort`
-  (`none` turns it off) instead of `think`; responses and streams return `reasoning` instead of
-  `thinking`, and streams no longer carry `<think>` tags in `content`. The Python client follows:
-  `reasoning_effort=` and `ChatResponse.reasoning` replace `think=` and `.thinking`.
+  (`none` turns it off); a request with `think` is rejected. Responses and streams return
+  `reasoning` instead of `thinking`, and streams no longer carry `<think>` tags in `content`. The
+  Python client follows: `reasoning_effort=` and `ChatResponse.reasoning` replace `think=` and
+  `.thinking`. `ThinkTagNormalizer` is removed.
 
 ### Added
 

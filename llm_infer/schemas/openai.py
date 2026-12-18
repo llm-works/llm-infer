@@ -28,8 +28,8 @@ class FinishReason(StrEnum):
     TOOL_CALLS = "tool_calls"
 
 
-# OpenAI's reasoning_effort levels
-ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
+# OpenAI's reasoning_effort levels, plus vLLM's max
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
 # =============================================================================
@@ -296,6 +296,9 @@ class ChatCompletionRequest(BaseModel):
         """Reject requests with unsupported features that would silently fail."""
         if self.n != 1:
             raise ValueError("Only n=1 is supported")
+        # Would be forwarded as an unknown field, and Ollama reads it as its own switch
+        if "think" in (self.model_extra or {}):
+            raise ValueError("'think' was replaced by 'reasoning_effort'")
         return self
 
     @model_validator(mode="after")
