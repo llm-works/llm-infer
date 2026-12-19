@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from llm_infer.engines.ollama import OllamaStreamingIterator
+from llm_infer.engines.protocol import Reasoning
 from llm_infer.serving.dispatch.config import OllamaConfig
 
 # -----------------------------------------------------------------------------
@@ -118,6 +119,28 @@ class TestOllamaStreamingIteratorProcessLine:
             '{"message": {"content": "World"}, "done": false}'
         )
         assert result == ["World"]
+
+    def test_chat_thinking_comes_before_content(self) -> None:
+        iterator = self._create_iterator()
+        assert iterator._process_line(
+            '{"message": {"thinking": "why"}, "done": false}'
+        ) == [Reasoning("why")]
+        assert iterator._process_line(
+            '{"message": {"thinking": "so", "content": "4"}, "done": false}'
+        ) == [Reasoning("so"), "4"]
+
+    def test_generate_thinking_is_reasoning(self) -> None:
+        iterator = self._create_iterator()
+        result = iterator._process_line('{"thinking": "why", "done": false}')
+        assert result == [Reasoning("why")]
+
+    def test_done_with_final_thinking_returns_it(self) -> None:
+        iterator = self._create_iterator()
+        result = iterator._process_line(
+            '{"message": {"thinking": "end"}, "done": true, "eval_count": 1}'
+        )
+        assert result == [Reasoning("end")]
+        assert iterator._finished is True
 
     def test_empty_response_returns_nothing(self) -> None:
         """Test empty response text returns no items."""

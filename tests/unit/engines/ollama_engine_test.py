@@ -538,6 +538,20 @@ class TestGenerate:
         )
         assert result == {"content": "chat reply", "finish_reason": "stop"}
 
+    def test_chat_thinking_returned_as_reasoning(self) -> None:
+        engine = _make_engine()
+        self._setup_post(engine, {"message": {"thinking": "2+2", "content": "4"}})
+        result = engine.generate(
+            "ignored", messages=[{"role": "user", "content": "hi"}]
+        )
+        assert result == {"content": "4", "reasoning": "2+2", "finish_reason": "stop"}
+
+    def test_generate_thinking_returned_as_reasoning(self) -> None:
+        engine = _make_engine()
+        self._setup_post(engine, {"thinking": "2+2", "response": "4"})
+        result = engine.generate("hello", max_tokens=50)
+        assert result == {"content": "4", "reasoning": "2+2", "finish_reason": "stop"}
+
     def test_generate_chat_truncated_tool_call_reports_length(self) -> None:
         engine = _make_engine()
         self._setup_post(
