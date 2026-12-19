@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- serve exits at startup with an error when the vllm-server or Ollama address is its own API,
+  instead of connecting to itself (vllm-server took it for a running vLLM and never started one).
 - Client: one client or router used for async calls from several threads, each with its own
   event loop, no longer fails with `RuntimeError: Event loop is closed`; each loop gets its own
   connection pool.

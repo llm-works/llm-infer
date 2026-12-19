@@ -51,6 +51,10 @@ class EngineFactory(ABC):
         """
         return 1
 
+    def address(self, config: InferenceConfig) -> tuple[str, int] | None:
+        """The host and port the engine connects to; None for in-process engines."""
+        return None
+
 
 class NativeEngineFactory(EngineFactory):
     """Factory for native inference engine."""
@@ -212,6 +216,9 @@ class OllamaEngineFactory(EngineFactory):
         # HTTP engine: as many as the handler sends at once
         return config.engines.ollama.max_concurrent
 
+    def address(self, config: InferenceConfig) -> tuple[str, int]:
+        return config.engines.ollama.address
+
 
 class VLLMServerEngineFactory(EngineFactory):
     """Factory for vLLM server-backed inference engine.
@@ -291,6 +298,9 @@ class VLLMServerEngineFactory(EngineFactory):
         if cfg.max_num_seqs is None:
             return cfg.max_concurrent
         return min(cfg.max_concurrent, cfg.max_num_seqs)
+
+    def address(self, config: InferenceConfig) -> tuple[str, int]:
+        return config.engines.vllm_server.address
 
 
 class PEFTEngineFactory(EngineFactory):

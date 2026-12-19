@@ -412,7 +412,7 @@ class VLLMServerEngine(RemoteEngine):
         # Reads the process's output in logging mode capture
         self._output: VLLMOutputReader | None = None
         self._owns_process = False
-        self._base_url = self._parse_base_url(config)
+        self._base_url = config.base_url
         self._model_name = config.served_model_name or Path(config.model_path).name
 
         # Build adapter maps from pre-scanned adapters
@@ -440,17 +440,6 @@ class VLLMServerEngine(RemoteEngine):
             timeout=httpx.Timeout(config.timeout, connect=10.0),
             limits=httpx.Limits(max_keepalive_connections=0),
         )
-
-    def _parse_base_url(self, config: VLLMServerConfig) -> str:
-        """Parse and normalize host URL to avoid double-port issues."""
-        from urllib.parse import urlparse
-
-        parsed = urlparse(
-            config.host if "://" in config.host else f"http://{config.host}"
-        )
-        scheme = parsed.scheme or "http"
-        hostname = parsed.hostname or parsed.netloc.split(":")[0]
-        return f"{scheme}://{hostname}:{config.port}"
 
     def _initialize_connection(self) -> None:
         """Initialize server connection, starting server if needed."""

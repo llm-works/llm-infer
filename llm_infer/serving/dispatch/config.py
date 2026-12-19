@@ -5,6 +5,7 @@
 
 from dataclasses import dataclass, field
 from typing import Annotated, Any
+from urllib.parse import SplitResult, urlsplit
 
 from appinfra.app.fastapi import ApiConfig, UvicornConfig
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -90,6 +91,11 @@ class BackendsConfig:
     linear: str = "pytorch"  # pytorch | marlin
 
 
+def _parse_host(host: str) -> SplitResult:
+    """Split a host setting; one without a scheme is taken as http."""
+    return urlsplit(host if "://" in host else f"http://{host}")
+
+
 @dataclass
 class OllamaConfig:
     """Ollama engine configuration.
@@ -129,6 +135,13 @@ class OllamaConfig:
 
     # Concurrency (dispatch layer)
     max_concurrent: int = 4  # Max concurrent HTTP requests to Ollama server
+
+    @property
+    def address(self) -> tuple[str, int]:
+        """The host name and port the engine connects to."""
+        parsed = _parse_host(self.host)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return parsed.hostname or "", port
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], model: str = "") -> "OllamaConfig":
@@ -440,6 +453,18 @@ class VLLMServerConfig:
 
     # Concurrency (dispatch layer)
     max_concurrent: int = 4  # Max concurrent HTTP requests to vLLM server
+
+    @property
+    def address(self) -> tuple[str, int]:
+        """The host name and port the engine connects to; a port in host is ignored."""
+        parsed = _parse_host(self.host)
+        return parsed.hostname or parsed.netloc.split(":")[0], self.port
+
+    @property
+    def base_url(self) -> str:
+        """The server's URL, built from address and host's scheme."""
+        hostname, port = self.address
+        return f"{_parse_host(self.host).scheme or 'http'}://{hostname}:{port}"
 
     @classmethod
     def from_dict(
