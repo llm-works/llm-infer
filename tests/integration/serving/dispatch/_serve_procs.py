@@ -19,8 +19,9 @@ Run as a script, never imported by pytest collection:
         The API binds port 0 unless api_port is given; serve writes the port it
         bound to <model_path>/api.port once its API server is up.
         <options> is JSON: auto_start (bool; false: connect to a running one),
-        api_port, response_timeout (s), max_concurrent, admin (the admin config
-        section).
+        api_port, engine_on_api (bool; once the API is bound, point the engine
+        at its port in place of <vllm_port>), response_timeout (s),
+        max_concurrent, admin (the admin config section).
 
 Port files are written whole (rename), so a reader never sees a partial one.
 """
@@ -111,12 +112,15 @@ def run_serve(model_dir: str, vllm_port: str, binary: str, options: str) -> None
     from llm_infer.serving.dispatch.config import AdminConfig
     from llm_infer.serving.dispatch.main import BootSequence
 
+    opts = json.loads(options)
+
     class Boot(BootSequence):
         def start_server(self) -> None:
             super().start_server()
+            if opts.get("engine_on_api", False):
+                self._config.engines.vllm_server.port = self.api_port
             _publish(Path(model_dir) / "api.port", self.api_port)
 
-    opts = json.loads(options)
     config = InferenceConfig()
     config.admin = AdminConfig.model_validate(opts.get("admin", {}))
     config.backends.engine = "vllm-server"

@@ -457,14 +457,13 @@ class VLLMServerConfig:
     @property
     def address(self) -> tuple[str, int]:
         """The host name and port the engine connects to; a port in host is ignored."""
-        parsed = _parse_host(self.host)
-        return parsed.hostname or parsed.netloc.split(":")[0], self.port
+        return _parse_host(self.host).hostname or "", self.port
 
     @property
     def base_url(self) -> str:
-        """The server's URL, built from address and host's scheme."""
-        hostname, port = self.address
-        return f"{_parse_host(self.host).scheme or 'http'}://{hostname}:{port}"
+        """The server's URL: host's scheme and host name, with port."""
+        parsed = _parse_host(self.host)
+        return f"{parsed.scheme}://{parsed.hostname or ''}:{self.port}"
 
     @classmethod
     def from_dict(

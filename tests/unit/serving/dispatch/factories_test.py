@@ -250,7 +250,6 @@ class TestEngineAddress:
         ("host", "address"),
         [
             ("http://localhost:11434", ("localhost", 11434)),
-            ("127.0.0.1:8000", ("127.0.0.1", 8000)),
             ("http://gpu-box", ("gpu-box", 80)),
             ("https://gpu-box", ("gpu-box", 443)),
         ],

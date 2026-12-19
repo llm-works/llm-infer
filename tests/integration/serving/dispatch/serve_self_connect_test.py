@@ -19,7 +19,6 @@ import pytest
 
 from . import _serve_harness as harness
 from ._serve_harness import (
-    free_port,
     kill_leftovers,
     launch_serve,
     prepare_model_dir,
@@ -29,10 +28,10 @@ from ._serve_harness import (
 
 def test_serve_exits_when_the_vllm_port_is_its_api_port(tmp_path: Path) -> None:
     model_dir, binary = prepare_model_dir(tmp_path)
-    port = free_port()
-    proc = launch_serve(
-        model_dir, binary, port, {"api_port": port}, stderr=subprocess.PIPE
-    )
+    # The API binds port 0 and the engine is pointed at it: no port is picked
+    # up front, so no other process can take it in between
+    options = {"engine_on_api": True}
+    proc = launch_serve(model_dir, binary, 0, options, stderr=subprocess.PIPE)
     try:
         # Reads stderr as it comes, so a full pipe cannot stall serve
         _, stderr = proc.communicate(timeout=60)
