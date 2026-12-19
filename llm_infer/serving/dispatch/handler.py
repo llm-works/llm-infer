@@ -518,6 +518,13 @@ class RequestHandler(ABC):
             finish_reason=result.get("finish_reason"),
         )
 
+    def _estimate_completion_tokens(self, parsed: EngineResult) -> int:
+        """Estimate generated tokens, reasoning included, for an engine without usage."""
+        tokens = self.engine.count_tokens(parsed.content)
+        if parsed.reasoning:
+            tokens += self.engine.count_tokens(parsed.reasoning)
+        return tokens
+
     def _build_success_response(
         self,
         request: Request,
@@ -533,7 +540,7 @@ class RequestHandler(ABC):
             completion_tokens = parsed.usage.get("completion_tokens", 0)
         else:
             prompt_tokens = self.engine.count_tokens(request.prompt)
-            completion_tokens = self.engine.count_tokens(parsed.content)
+            completion_tokens = self._estimate_completion_tokens(parsed)
         if request.context:
             request.context.mark(
                 Event.COMPLETE,

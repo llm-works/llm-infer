@@ -107,7 +107,7 @@ class ContinuousBatchingHandler(RequestHandler):
             )
             parsed = self._parse_generate_result(result)
             prompt_tokens = self.engine.count_tokens(running.request.prompt)
-            completion_tokens = self.engine.count_tokens(parsed.content)
+            completion_tokens = self._estimate_completion_tokens(parsed)
             return Response(
                 id=req_id,
                 status=RequestStatus.COMPLETED,

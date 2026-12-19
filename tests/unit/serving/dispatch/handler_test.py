@@ -358,6 +358,13 @@ class TestBuildSuccessResponse:
         assert resp.prompt_tokens == 7
         assert resp.completion_tokens == 3
 
+    def test_without_usage_counts_reasoning_too(self) -> None:
+        h = _handler()
+        h.engine.count_tokens.side_effect = len  # type: ignore[attr-defined]
+        parsed = _parsed(content="4", reasoning="2+2 is")
+        resp = h._build_success_response(_request("r1"), parsed, None)
+        assert resp.completion_tokens == len("4") + len("2+2 is")
+
     def test_with_tool_calls(self) -> None:
         h = _handler()
         parsed = _parsed(
