@@ -501,7 +501,14 @@ class RequestHandler(ABC):
     def _parse_generate_result(result: str | dict[str, Any]) -> EngineResult:
         """Parse an engine's generate() result, text or dict."""
         if not isinstance(result, dict):
-            return EngineResult(result, "", None, None, None, None)
+            return EngineResult(
+                content=result,
+                reasoning="",
+                tool_calls=None,
+                usage=None,
+                adapter=None,
+                finish_reason=None,
+            )
         return EngineResult(
             content=result.get("content", ""),
             reasoning=result.get("reasoning") or "",
