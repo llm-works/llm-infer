@@ -9,6 +9,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from llm_infer.engines.protocol import Reasoning
+
 
 class TestVLLMServerEngineVerifyAdapters:
     """Test VLLMServerEngine._verify_adapters method."""
@@ -422,19 +424,35 @@ class TestVLLMServerReasoningField:
             "choices": [{"message": {"content": "answer", field: "why"}}],
         }
         result = engine._parse_completion_response(data, None, None)
-        content = result["content"] if isinstance(result, dict) else result
-        assert content == "<think>why</think>answer"
+        assert result == {"content": "answer", "reasoning": "why"}
+
+    def test_completion_without_reasoning_has_no_field(self) -> None:
+        engine = _engine_for_payload()
+        data = {"model": "m", "choices": [{"message": {"content": "answer"}}]}
+        assert engine._parse_completion_response(data, None, None) == "answer"
 
     @pytest.mark.parametrize("field", ["reasoning", "reasoning_content"])
     def test_stream_reasoning_kept(self, field: str) -> None:
+        it = self._iterator()
+        items = it._process_choice_delta({"choices": [{"delta": {field: "why"}}]})
+        items += it._process_choice_delta({"choices": [{"delta": {"content": "4"}}]})
+        assert items == [Reasoning("why"), "4"]
+
+    def test_stream_delta_with_both_yields_reasoning_first(self) -> None:
+        it = self._iterator()
+        delta = {"reasoning": "why", "content": "4"}
+        items = it._process_choice_delta(
+            {"choices": [{"delta": delta, "finish_reason": "stop"}]}
+        )
+        assert items == [Reasoning("why"), "4"]
+        assert it.finish_reason == "stop"
+
+    def _iterator(self) -> Any:
         from llm_infer.engines.vllm_server import VLLMServerStreamingIterator
 
-        it = VLLMServerStreamingIterator(
+        return VLLMServerStreamingIterator(
             MagicMock(), MagicMock(), "/v1/chat/completions", {}, None
         )
-        text = it._bridge_reasoning_content({field: "why"})
-        text += it._bridge_reasoning_content({"content": "answer"})
-        assert text == "<think>why</think>answer"
 
 
 class TestVLLMServerStreamingFinishReason:

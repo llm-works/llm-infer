@@ -10,6 +10,7 @@ These protocols define the contracts for inference engines, enabling:
 """
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from ..schemas.openai import FinishReason
@@ -24,11 +25,24 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class Reasoning:
+    """Reasoning text from a backend that returns it apart from the answer."""
+
+    text: str
+
+
+# What a stream yields: answer text, or reasoning the backend kept separate
+StreamItem = str | Reasoning
+
+
 @runtime_checkable
 class StreamingResultProtocol(Protocol):
     """Protocol for streaming generation results.
 
-    Implementations yield tokens one at a time and track generation metadata.
+    Implementations yield text one piece at a time and track generation
+    metadata. A backend that returns reasoning as its own field yields it as
+    Reasoning; any other text is the answer, as the model wrote it.
     """
 
     @property
@@ -46,12 +60,12 @@ class StreamingResultProtocol(Protocol):
         """Reason generation stopped; None until generation finishes."""
         ...
 
-    def __iter__(self) -> Iterator[str]:
-        """Iterate over generated tokens."""
+    def __iter__(self) -> Iterator[StreamItem]:
+        """Iterate over generated text."""
         ...
 
-    def __next__(self) -> str:
-        """Get next generated token."""
+    def __next__(self) -> StreamItem:
+        """Get the next piece of generated text."""
         ...
 
 
@@ -215,8 +229,9 @@ class InferenceEngineProtocol(Protocol):
             messages: Optional list of chat messages (for multi-turn/system).
 
         Returns:
-            Generated text, or a dict with "content" plus any of "tool_calls",
-            "usage", "adapter" and "finish_reason" (a FinishReason).
+            Generated text, or a dict with "content" plus any of "reasoning"
+            (from a backend that returns it apart from the answer),
+            "tool_calls", "usage", "adapter" and "finish_reason" (a FinishReason).
         """
         ...
 

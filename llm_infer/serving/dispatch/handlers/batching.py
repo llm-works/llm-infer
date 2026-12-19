@@ -105,18 +105,17 @@ class ContinuousBatchingHandler(RequestHandler):
                 stop_sequences=running.request.stop_sequences,
                 messages=running.request.messages,
             )
-            text, _, _, _ = self._parse_generate_result(result)
+            parsed = self._parse_generate_result(result)
             prompt_tokens = self.engine.count_tokens(running.request.prompt)
-            completion_tokens = self.engine.count_tokens(text)
+            completion_tokens = self._estimate_completion_tokens(parsed)
             return Response(
                 id=req_id,
                 status=RequestStatus.COMPLETED,
-                result=text,
+                result=parsed.content,
+                reasoning=parsed.reasoning,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
-                finish_reason=(
-                    result.get("finish_reason") if isinstance(result, dict) else None
-                ),
+                finish_reason=parsed.finish_reason,
             )
         except Exception as e:
             return failure_response(req_id, e)

@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `reasoning` instead of `thinking`, and streams no longer carry `<think>` tags in `content`. The
   Python client follows: `reasoning_effort=` and `ChatResponse.reasoning` replace `think=` and
   `.thinking`. `ThinkTagNormalizer` is removed.
+- vLLM server: reasoning from `reasoning_parser` is returned in `reasoning` whatever the model's
+  `think.tags` and `reasoning_effort`, and is no longer put in `content`; `/v1/completions` and
+  `/generate` leave it out of `text`.
 - CLI: `query --no-stream` sends the same chat-completions request as streaming, so `--system`,
   `--effort` and the model's chat template apply, and `--repetition-penalty` is sent as
   `frequency_penalty`.
@@ -26,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Ollama: a thinking model's reasoning (Ollama's `thinking`) is returned in `reasoning`, streaming
+  and not; it was dropped.
 - serve exits at startup with an error when the vllm-server or Ollama address is its own API,
   instead of connecting to itself (vllm-server took it for a running vLLM and never started one).
 - Client: one client or router used for async calls from several threads, each with its own

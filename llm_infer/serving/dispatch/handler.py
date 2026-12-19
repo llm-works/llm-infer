@@ -14,9 +14,10 @@ import yaml
 
 from ...context import Event, RequestContext
 from ...engines.inflight import RequestAbortedError
-from ...schemas.openai import FinishReason
+from ...engines.protocol import Reasoning
 from ..adapters import validate_adapter_key
 from .types import (
+    EngineResult,
     ReplySink,
     Request,
     RequestStatus,
@@ -496,45 +497,50 @@ class RequestHandler(ABC):
         self._add_request_extensions(params, request)
         return params, fallback_adapter
 
-    def _parse_generate_result(
-        self, result: str | dict[str, Any]
-    ) -> tuple[
-        str, list[dict[str, Any]] | None, dict[str, Any] | None, dict[str, Any] | None
-    ]:
-        """Parse engine generate result.
-
-        Returns:
-            Tuple of (content, tool_calls, usage, adapter_info).
-            adapter_info is a dict with requested/actual/fallback/mtime/md5 if present.
-        """
-        if isinstance(result, dict):
-            return (
-                result.get("content", ""),
-                result.get("tool_calls"),
-                result.get("usage"),
-                result.get("adapter"),
+    @staticmethod
+    def _parse_generate_result(result: str | dict[str, Any]) -> EngineResult:
+        """Parse an engine's generate() result, text or dict."""
+        if not isinstance(result, dict):
+            return EngineResult(
+                content=result,
+                reasoning="",
+                tool_calls=None,
+                usage=None,
+                adapter=None,
+                finish_reason=None,
             )
-        return result, None, None, None
+        return EngineResult(
+            content=result.get("content", ""),
+            reasoning=result.get("reasoning") or "",
+            tool_calls=result.get("tool_calls"),
+            usage=result.get("usage"),
+            adapter=result.get("adapter"),
+            finish_reason=result.get("finish_reason"),
+        )
+
+    def _estimate_completion_tokens(self, parsed: EngineResult) -> int:
+        """Estimate generated tokens, reasoning included, for an engine without usage."""
+        tokens = self.engine.count_tokens(parsed.content)
+        if parsed.reasoning:
+            tokens += self.engine.count_tokens(parsed.reasoning)
+        return tokens
 
     def _build_success_response(
         self,
         request: Request,
-        result_text: str,
-        tool_calls: list[dict[str, Any]] | None,
-        finish_reason: FinishReason | None,
-        usage: dict[str, Any] | None = None,
-        adapter_info: ResponseAdapterInfo | None = None,
+        parsed: EngineResult,
+        adapter_info: ResponseAdapterInfo | None,
     ) -> Response:
         """Build successful response with token counts.
 
         Uses engine-reported usage when available, falls back to estimation.
         """
-        if usage:
-            prompt_tokens = usage.get("prompt_tokens", 0)
-            completion_tokens = usage.get("completion_tokens", 0)
+        if parsed.usage:
+            prompt_tokens = parsed.usage.get("prompt_tokens", 0)
+            completion_tokens = parsed.usage.get("completion_tokens", 0)
         else:
             prompt_tokens = self.engine.count_tokens(request.prompt)
-            completion_tokens = self.engine.count_tokens(result_text)
+            completion_tokens = self._estimate_completion_tokens(parsed)
         if request.context:
             request.context.mark(
                 Event.COMPLETE,
@@ -544,12 +550,13 @@ class RequestHandler(ABC):
         return Response(
             id=request.id,
             status=RequestStatus.COMPLETED,
-            result=result_text,
+            result=parsed.content,
+            reasoning=parsed.reasoning,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
-            tool_calls=tool_calls,
+            tool_calls=parsed.tool_calls,
             adapter=adapter_info,
-            finish_reason=finish_reason,
+            finish_reason=parsed.finish_reason,
         )
 
     def _process_blocking_request(self, request: Request) -> Response:
@@ -559,19 +566,12 @@ class RequestHandler(ABC):
             result = self.engine.generate(**params)
             if request.context:
                 request.context.mark(Event.DECODED)
-            result_text, tool_calls, usage, adapter_dict = self._parse_generate_result(
-                result
-            )
+            parsed = self._parse_generate_result(result)
             # Build adapter info from engine response or pre-request fallback
             adapter_info = self._build_adapter_info_from_result(
-                adapter_dict, fallback_adapter
+                parsed.adapter, fallback_adapter
             )
-            finish_reason = (
-                result.get("finish_reason") if isinstance(result, dict) else None
-            )
-            return self._build_success_response(
-                request, result_text, tool_calls, finish_reason, usage, adapter_info
-            )
+            return self._build_success_response(request, parsed, adapter_info)
         except AdapterError as e:
             if self._lg:
                 self._lg.warning(
@@ -584,8 +584,11 @@ class RequestHandler(ABC):
     def _stream_tokens_to_queue(self, request: Request, stream: Any) -> None:
         """Stream tokens from generator to the reply sink."""
         assert self._response_q is not None
-        for token in stream:
-            chunk = StreamChunk(id=request.id, token=token)
+        for item in stream:
+            if isinstance(item, Reasoning):
+                chunk = StreamChunk(id=request.id, token="", reasoning=item.text)
+            else:
+                chunk = StreamChunk(id=request.id, token=item)
             self._response_q.put(chunk)
 
     def _build_adapter_info_from_result(

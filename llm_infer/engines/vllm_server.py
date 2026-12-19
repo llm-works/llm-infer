@@ -35,7 +35,7 @@ from appinfra.log import Logger
 from ..schemas.openai import FinishReason
 from .finish import parse_finish_reason
 from .inflight import InFlightConnections, RequestAbortedError
-from .protocol import BackendNotManagedError, EngineRequestError
+from .protocol import BackendNotManagedError, EngineRequestError, Reasoning, StreamItem
 from .remote import LineStream, RemoteEngine, add_extra_body, truncate_embedding
 from .vllm_common import resolve_gpu_memory_utilization
 from .vllm_server_output import (
@@ -162,7 +162,8 @@ class VLLMServerStreamingIterator(LineStream):
     """Streaming iterator for vLLM server's OpenAI-compatible SSE stream.
 
     Parses Server-Sent Events (SSE) format from the /v1/chat/completions
-    streaming endpoint. Yields text deltas and collects tool calls.
+    streaming endpoint. Yields text deltas, reasoning deltas as Reasoning, and
+    collects tool calls.
     """
 
     _server_name = "vLLM server"
@@ -186,10 +187,6 @@ class VLLMServerStreamingIterator(LineStream):
         # (connections, request_id): makes the stream abortable; None: not abortable
         self._abort_scope = abort_scope
         self._tool_call_chunks: dict[int, dict[str, Any]] = {}
-
-        # Reasoning content bridging (vLLM reasoning_parser streams reasoning_content
-        # separately; we wrap it in <think> tags for the ThinkTagParser pipeline)
-        self._in_reasoning = False
 
         # Adapter verification (populated from first chunk with model field)
         self._response_model: str | None = None
@@ -307,30 +304,13 @@ class VLLMServerStreamingIterator(LineStream):
             if not self.finish_reason:
                 self.finish_reason = FinishReason.STOP
 
-    def _bridge_reasoning_content(self, delta: dict[str, Any]) -> str:
-        """Bridge vLLM reasoning into <think> tags for ThinkTagParser."""
-        reasoning = _reasoning_text(delta)
-        content: str = delta.get("content") or ""
-        result = ""
-        if reasoning:
-            if not self._in_reasoning:
-                result += "<think>"
-                self._in_reasoning = True
-            result += reasoning
-        if content:
-            if self._in_reasoning:
-                result += "</think>"
-                self._in_reasoning = False
-            result += content
-        return result
-
-    def _process_choice_delta(self, data: dict[str, Any]) -> str | None:
-        """Process choice delta from SSE chunk, returning content if present."""
+    def _process_choice_delta(self, data: dict[str, Any]) -> list[StreamItem]:
+        """Process choice delta from SSE chunk, returning its reasoning and text."""
         choices = data.get("choices", [])
         if not choices:
             if data.get("usage"):
                 self._handle_completion(data)
-            return None
+            return []
 
         choice = choices[0]
         delta = choice.get("delta", {})
@@ -338,22 +318,19 @@ class VLLMServerStreamingIterator(LineStream):
             for tc_delta in tc_deltas:
                 self._accumulate_tool_call_delta(tc_delta)
 
-        result = self._bridge_reasoning_content(delta)
-
-        # Handle completion after building text so finish_reason doesn't
-        # prevent closing an open <think> tag
+        items: list[StreamItem] = []
+        if reasoning := _reasoning_text(delta):
+            items.append(Reasoning(reasoning))
+        if content := delta.get("content"):
+            items.append(content)
         if choice.get("finish_reason"):
-            if self._in_reasoning:
-                result += "</think>"
-                self._in_reasoning = False
             self._handle_completion(data)
+        return items
 
-        return result or None
-
-    def _process_line(self, line: str) -> str | None:
-        """Process a single SSE line, returning text chunk if present."""
+    def _process_line(self, line: str) -> list[StreamItem]:
+        """Process a single SSE line, returning its stream items."""
         if not line.startswith("data: "):
-            return None
+            return []
 
         data_str = line[6:]  # Strip "data: " prefix
         if data_str.strip() == "[DONE]":
@@ -1029,14 +1006,12 @@ class VLLMServerEngine(RemoteEngine):
         lora_request: Any | None,
         max_tokens: int | None,
     ) -> str | dict[str, Any]:
-        """Extract content, tool_calls, usage, and verify adapter from response."""
+        """Extract content, reasoning, tool_calls, usage; verify the adapter."""
         choices = data.get("choices") or [{}]
         choice = choices[0] if choices else {}
         message = choice.get("message", {})
         content: str = message.get("content") or ""
         reasoning = _reasoning_text(message)
-        if reasoning:
-            content = f"<think>{reasoning}</think>{content}"
         tool_calls = message.get("tool_calls")
         usage = data.get("usage", {})
         finish_reason = self._completion_finish_reason(choice, usage, max_tokens)
@@ -1047,8 +1022,11 @@ class VLLMServerEngine(RemoteEngine):
 
         # Build response dict if we have extra info (finish_reason feeds warmup
         # checks and the serving layer's truncation detection)
-        if tool_calls or usage or adapter_info or lora_request or finish_reason:
+        extras = tool_calls or usage or adapter_info or lora_request or finish_reason
+        if extras or reasoning:
             result: dict[str, Any] = {"content": content}
+            if reasoning:
+                result["reasoning"] = reasoning
             if finish_reason:
                 result["finish_reason"] = finish_reason
             if tool_calls:

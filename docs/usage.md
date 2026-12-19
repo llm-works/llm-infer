@@ -357,9 +357,13 @@ Unset `temperature` and `top_p` default to 1.0, as in the OpenAI API; `top_k`, `
 `presence_penalty` are sent only when the request sets them. Fields llm-infer does not interpret,
 such as `min_p`, `presence_penalty` or `thinking_token_budget`, go to the vLLM server or Ollama
 as given; the backend decides what it accepts. `reasoning_effort` turns reasoning off (`none`) or
-on (any other level) and is also sent as given. On Ollama, llm-infer switches reasoning only
-through the model config's think suffix and system prompt; it does not set Ollama's own `think`
-field, so a model that thinks by default and has no configured suffix keeps its default. For
+on (any other level) and is also sent as given. Reasoning the backend returns as its own field
+(vLLM server with `reasoning_parser` set, Ollama's `thinking`) comes back in `reasoning` as is,
+whatever `reasoning_effort` says; the model config's `think.tags` only split reasoning out of
+text that carries it inline, and only when reasoning is on. On Ollama, llm-infer switches
+reasoning only through the model config's think suffix and system prompt; it does not set
+Ollama's own `think` field, so a model that thinks by default and has no configured suffix keeps
+its default. For
 Ollama, set
 `temperature`, `top_p` and `top_k` as request fields, and other sampling settings inside
 `options` (`"options": {"min_p": 0.05}`); a request's `options` are merged with the ones

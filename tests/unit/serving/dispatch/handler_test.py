@@ -17,12 +17,14 @@ from unittest.mock import MagicMock
 import pytest
 from appinfra.log import Logger
 
+from llm_infer.engines.protocol import Reasoning
 from llm_infer.serving.dispatch.handler import (
     AdapterError,
     _stable_adapter_int_id,
 )
 from llm_infer.serving.dispatch.handlers import SequentialHandler
 from llm_infer.serving.dispatch.types import (
+    EngineResult,
     RequestStatus,
     StreamChunk,
 )
@@ -279,31 +281,38 @@ class TestBuildEngineParams:
 class TestParseGenerateResult:
     def test_string_result(self) -> None:
         h = _handler()
-        text, tools, usage, adapter = h._parse_generate_result("hello")
-        assert text == "hello"
-        assert tools is None
-        assert usage is None
-        assert adapter is None
+        parsed = h._parse_generate_result("hello")
+        assert parsed.content == "hello"
+        assert parsed.reasoning == ""
+        assert parsed.tool_calls is None
+        assert parsed.usage is None
+        assert parsed.adapter is None
+        assert parsed.finish_reason is None
 
     def test_dict_result_full(self) -> None:
         h = _handler()
         result = {
             "content": "world",
+            "reasoning": "why",
             "tool_calls": [{"name": "f"}],
             "usage": {"prompt_tokens": 5, "completion_tokens": 3},
             "adapter": {"requested": "x"},
+            "finish_reason": "length",
         }
-        text, tools, usage, adapter = h._parse_generate_result(result)
-        assert text == "world"
-        assert tools == [{"name": "f"}]
-        assert usage["prompt_tokens"] == 5
-        assert adapter == {"requested": "x"}
+        parsed = h._parse_generate_result(result)
+        assert parsed.content == "world"
+        assert parsed.reasoning == "why"
+        assert parsed.tool_calls == [{"name": "f"}]
+        assert parsed.usage == {"prompt_tokens": 5, "completion_tokens": 3}
+        assert parsed.adapter == {"requested": "x"}
+        assert parsed.finish_reason == "length"
 
     def test_dict_result_partial(self) -> None:
         h = _handler()
-        text, tools, usage, adapter = h._parse_generate_result({"content": "x"})
-        assert text == "x"
-        assert tools is None
+        parsed = h._parse_generate_result({"content": "x"})
+        assert parsed.content == "x"
+        assert parsed.reasoning == ""
+        assert parsed.tool_calls is None
 
 
 # ---------------------------------------------------------------------------
@@ -311,38 +320,60 @@ class TestParseGenerateResult:
 # ---------------------------------------------------------------------------
 
 
+def _parsed(**fields: Any) -> EngineResult:
+    """An EngineResult with content "result" and the given fields."""
+    values: dict[str, Any] = {
+        "content": "result",
+        "reasoning": "",
+        "tool_calls": None,
+        "usage": None,
+        "adapter": None,
+        "finish_reason": None,
+    }
+    return EngineResult(**{**values, **fields})
+
+
 class TestBuildSuccessResponse:
     def test_with_usage(self) -> None:
         h = _handler()
-        resp = h._build_success_response(
-            _request("r1"),
-            "result",
-            None,
-            "stop",
+        parsed = _parsed(
+            reasoning="why",
+            finish_reason="stop",
             usage={"prompt_tokens": 10, "completion_tokens": 5},
         )
+        resp = h._build_success_response(_request("r1"), parsed, None)
         assert resp.id == "r1"
         assert resp.status == RequestStatus.COMPLETED
         assert resp.result == "result"
+        assert resp.reasoning == "why"
+        assert resp.finish_reason == "stop"
         assert resp.prompt_tokens == 10
         assert resp.completion_tokens == 5
 
     def test_without_usage_falls_back_to_count_tokens(self) -> None:
         h = _handler()
         h.engine.count_tokens.side_effect = [7, 3]  # type: ignore[attr-defined]
-        resp = h._build_success_response(_request("r1"), "result", None, None)
+        resp = h._build_success_response(_request("r1"), _parsed(), None)
+        assert resp.reasoning == ""
         assert resp.prompt_tokens == 7
         assert resp.completion_tokens == 3
 
+    def test_without_usage_counts_reasoning_too(self) -> None:
+        h = _handler()
+        h.engine.count_tokens.side_effect = len  # type: ignore[attr-defined]
+        parsed = _parsed(content="4", reasoning="2+2 is")
+        resp = h._build_success_response(_request("r1"), parsed, None)
+        assert resp.completion_tokens == len("4") + len("2+2 is")
+
     def test_with_tool_calls(self) -> None:
         h = _handler()
-        resp = h._build_success_response(
-            _request("r1"),
-            "",
-            [{"name": "f"}],
-            "tool_calls",
+        parsed = _parsed(
+            content="",
+            tool_calls=[{"name": "f"}],
+            finish_reason="tool_calls",
             usage={"prompt_tokens": 1, "completion_tokens": 1},
         )
+        resp = h._build_success_response(_request("r1"), parsed, None)
         assert resp.tool_calls == [{"name": "f"}]
         assert resp.finish_reason == "tool_calls"
 
@@ -370,8 +401,20 @@ class TestProcessBlockingRequest:
         }
         resp = h._process_blocking_request(_request("r1"))
         assert resp.result == "world"
+        assert resp.reasoning == ""
         assert resp.prompt_tokens == 2
         assert resp.finish_reason == "length"
+
+    def test_reasoning_kept_apart_from_result(self) -> None:
+        h = _handler()
+        h.engine.generate.return_value = {  # type: ignore[attr-defined]
+            "content": "4",
+            "reasoning": "2+2",
+            "usage": {"prompt_tokens": 2, "completion_tokens": 3},
+        }
+        resp = h._process_blocking_request(_request("r1"))
+        assert resp.result == "4"
+        assert resp.reasoning == "2+2"
 
     def test_adapter_error(self) -> None:
         h = _handler(lg=MagicMock(spec=Logger))
@@ -494,6 +537,16 @@ class TestProcessStreamingRequest:
             isinstance(item, StreamChunk) and not item.is_final for item in q.items
         )
         assert any(isinstance(item, StreamChunk) and item.is_final for item in q.items)
+
+    def test_reasoning_items_go_in_their_own_field(self) -> None:
+        q = ResponseQueueFake()
+        h = _handler(response_q=q)
+        stream = self._make_stream()
+        stream.__iter__ = lambda self: iter([Reasoning("why"), "answer"])
+        h.engine.generate_stream_sync.return_value = stream  # type: ignore[attr-defined]
+        h._process_streaming_request(_request("r1", stream=True))
+        sent = [(c.reasoning, c.token) for c in q.items if not c.is_final]
+        assert sent == [("why", ""), ("", "answer")]
 
     def test_streaming_adapter_error(self) -> None:
         q = ResponseQueueFake()

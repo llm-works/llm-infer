@@ -76,11 +76,12 @@ class StreamingGenerator(ABC):
         return None
 
     @abstractmethod
-    def create_content_chunk(self, token: str) -> str:
-        """Create SSE event for a content token.
+    def create_delta_chunk(self, token: str, reasoning: str) -> str:
+        """Create SSE event for a token and the reasoning the engine sent with it.
 
-        Returns SSE-formatted string, or empty string if content is buffered
-        (e.g., by the reasoning separator waiting for a complete tag).
+        Never called with both empty. Returns SSE-formatted string, or empty
+        string if there is nothing to send yet (e.g., the reasoning separator
+        waits for a complete tag).
         """
 
     @abstractmethod
@@ -125,10 +126,10 @@ class StreamingGenerator(ABC):
                 async for chunk in chunks:  # ends after the final chunk
                     if chunk.is_final:
                         final = chunk
-                    elif chunk.token and (
-                        content := self.create_content_chunk(chunk.token)
+                    elif (chunk.token or chunk.reasoning) and (
+                        event := self.create_delta_chunk(chunk.token, chunk.reasoning)
                     ):
-                        yield content
+                        yield event
         except (asyncio.CancelledError, GeneratorExit):
             # Client disconnected: Starlette cancels or closes this stream
             send_cancel(self._lg, self.ipc, internal_request.id)
@@ -162,8 +163,9 @@ class StreamingGenerator(ABC):
 class ChatStreamingGenerator(StreamingGenerator):
     """Streaming generator for chat completions.
 
-    With a separator (reasoning on), reasoning streams as ``delta.reasoning``
-    and the rest as ``delta.content``; without one, tokens go out as content.
+    Reasoning the engine sent apart from its tokens streams as
+    ``delta.reasoning``. With a separator (reasoning on), reasoning in tags in
+    the tokens does too; the rest goes out as ``delta.content``.
     """
 
     def __init__(
@@ -205,13 +207,14 @@ class ChatStreamingGenerator(StreamingGenerator):
         )
         return format_sse_event(chunk.model_dump_json())
 
-    def create_content_chunk(self, token: str) -> str:
-        """Create content chunk for chat, reasoning in its own field."""
-        reasoning, content = "", token
-        if self._separator:
-            reasoning, content = self._separator.process(token)
-            if not reasoning and not content:  # held back, nothing to emit yet
-                return ""
+    def create_delta_chunk(self, token: str, reasoning: str) -> str:
+        """Create delta chunk for chat, reasoning in its own field."""
+        content = token
+        if self._separator and token:
+            tagged, content = self._separator.process(token)
+            reasoning += tagged
+        if not reasoning and not content:  # held back by the separator
+            return ""
         chunk = create_chat_chunk(
             request_id=self.request_id,
             model=self.model,
@@ -245,8 +248,10 @@ class ChatStreamingGenerator(StreamingGenerator):
 class CompletionStreamingGenerator(StreamingGenerator):
     """Streaming generator for legacy completions."""
 
-    def create_content_chunk(self, token: str) -> str:
-        """Create content chunk for completion."""
+    def create_delta_chunk(self, token: str, reasoning: str) -> str:
+        """Create text chunk for completion; completions carry no reasoning."""
+        if not token:  # a reasoning-only chunk: dropped, completions have no field
+            return ""
         chunk = create_completion_chunk(
             request_id=self.request_id,
             model=self.model,

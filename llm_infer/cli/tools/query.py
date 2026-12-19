@@ -194,19 +194,29 @@ class QueryTool(Tool):
         try:
             chunk = json.loads(data)
             delta = chunk.get("choices", [{}])[0].get("delta", {})
-            text = self._display_text(delta)
-            if text:
-                self._emit(utf8_buffer.process(text), processor)
+            self._emit(delta, utf8_buffer, processor)
         except json.JSONDecodeError:
             pass
 
-    def _display_text(self, delta: dict[str, Any]) -> str:
-        """Return a delta as display text, reasoning wrapped in <think> tags.
+    def _emit(
+        self,
+        delta: dict[str, Any],
+        utf8_buffer: Utf8StreamBuffer,
+        processor: ResponseProcessor | None,
+    ) -> None:
+        """Write a delta's reasoning and content to the processor or stdout."""
+        reasoning = utf8_buffer.process(delta.get("reasoning") or "")
+        content = utf8_buffer.process(delta.get("content") or "")
+        if processor is None:
+            self._write_raw(reasoning, content)
+            return
+        if reasoning:
+            processor.feed_reasoning(reasoning)
+        if content:
+            processor.feed(content)
 
-        The terminal resolver styles reasoning by those tags.
-        """
-        reasoning: str = delta.get("reasoning") or ""
-        content: str = delta.get("content") or ""
+    def _write_raw(self, reasoning: str, content: str) -> None:
+        """Write to stdout as is, reasoning between <think> tags."""
         text = ""
         if reasoning:
             if not self._in_reasoning:
@@ -216,15 +226,8 @@ class QueryTool(Tool):
         if content and self._in_reasoning:
             text += "</think>"
             self._in_reasoning = False
-        return text + content
-
-    def _emit(self, text: str, processor: ResponseProcessor | None) -> None:
-        """Write text to the processor, or to stdout in raw mode."""
-        if not text:
-            return
-        if processor:
-            processor.feed(text)
-        else:
+        text += content
+        if text:
             sys.stdout.write(text)
             sys.stdout.flush()
 
@@ -235,7 +238,7 @@ class QueryTool(Tool):
     ) -> None:
         """Flush remaining buffered content to stdout."""
         remaining = utf8_buffer.flush()
-        if self._in_reasoning:  # the stream ended inside reasoning
+        if self._in_reasoning:  # raw output ended inside reasoning
             remaining += "</think>"
             self._in_reasoning = False
         if processor:
@@ -345,9 +348,10 @@ class QueryTool(Tool):
         message = (data.get("choices") or [{}])[0].get("message") or {}
         processor = self._create_processor()
         self._in_reasoning = False
+        utf8_buffer = Utf8StreamBuffer()
         print()
-        self._emit(self._display_text(message), processor)
-        self._flush_stream(Utf8StreamBuffer(), processor)
+        self._emit(message, utf8_buffer, processor)
+        self._flush_stream(utf8_buffer, processor)
         print()
         return 0
 

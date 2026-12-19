@@ -25,6 +25,7 @@ import httpx
 from appinfra.log import Logger
 
 from ..schemas.openai import FinishReason
+from .protocol import Reasoning, StreamItem
 from .remote import LineStream, RemoteEngine, add_extra_body, truncate_embedding
 
 if TYPE_CHECKING:
@@ -146,61 +147,83 @@ def _convert_messages_to_ollama_format(
     return [_convert_single_message(msg, id_to_name) for msg in messages]
 
 
+def _reasoning_and_text(data: dict[str, Any]) -> tuple[str, str]:
+    """Return (reasoning, text) of an Ollama response or stream line.
+
+    /api/chat: {"message": {"thinking": ..., "content": ...}};
+    /api/generate: {"thinking": ..., "response": ...}.
+    """
+    message = data.get("message")
+    if isinstance(message, dict):
+        return message.get("thinking") or "", message.get("content") or ""
+    return data.get("thinking") or "", data.get("response") or ""
+
+
+def _blocking_result(data: dict[str, Any]) -> dict[str, Any]:
+    """Return the engine result of a non-streaming Ollama response."""
+    reasoning, text = _reasoning_and_text(data)
+    message = data.get("message")
+    tool_calls = message.get("tool_calls") if isinstance(message, dict) else None
+    result: dict[str, Any] = {
+        "content": text,
+        "finish_reason": _ollama_finish_reason(data, bool(tool_calls)),
+    }
+    if reasoning:
+        result["reasoning"] = reasoning
+    if tool_calls:
+        result["tool_calls"] = tool_calls
+    return result
+
+
+def _stream_items(data: dict[str, Any]) -> list[StreamItem]:
+    """Return a stream line's reasoning (as Reasoning) and text, in that order."""
+    reasoning, text = _reasoning_and_text(data)
+    items: list[StreamItem] = []
+    if reasoning:
+        items.append(Reasoning(reasoning))
+    if text:
+        items.append(text)
+    return items
+
+
 class OllamaStreamingIterator(LineStream):
     """True streaming iterator using Ollama's streaming API.
 
-    Yields text chunks as they arrive from Ollama's newline-delimited
-    JSON stream.
+    Yields text chunks, and reasoning as Reasoning, as they arrive from
+    Ollama's newline-delimited JSON stream.
     """
 
     _server_name = "Ollama"
     _malformed_message = "malformed JSON in stream response"
 
-    def _handle_completion(self, data: dict[str, Any]) -> str | None:
-        """Handle stream completion, returning final chunk if present."""
+    def _handle_completion(self, data: dict[str, Any]) -> list[StreamItem]:
+        """Handle stream completion, returning the final line's items."""
         self._finished = True
         self.prompt_tokens = data.get("prompt_eval_count", 0)
         self.completion_tokens = data.get("eval_count", 0)
 
-        # Handle both generate and chat response formats
-        response: str = data.get("response", "")
         message = data.get("message", {})
-        if not response and isinstance(message, dict):
-            response = message.get("content", "")
-
         has_tool_calls = isinstance(message, dict) and bool(message.get("tool_calls"))
         if has_tool_calls:
             self.tool_calls = message["tool_calls"]
         self.finish_reason = _ollama_finish_reason(data, has_tool_calls)
 
-        return response or None
+        return _stream_items(data)
 
-    def _process_line(self, line: str) -> str | None:
-        """Process a single stream line, returning text chunk if present.
-
-        Handles both /api/generate and /api/chat response formats:
-        - generate: {"response": "text", "done": false}
-        - chat: {"message": {"content": "text"}, "done": false}
+    def _process_line(self, line: str) -> list[StreamItem]:
+        """Process a single stream line, returning its stream items.
 
         Raises:
             json.JSONDecodeError: If line contains malformed JSON.
         """
         if not line.strip():
-            return None
+            return []
         data = json.loads(line)
         if data.get("done", False):
-            result = self._handle_completion(data)
-            if result:
-                return result
+            if items := self._handle_completion(data):
+                return items
             raise StopIteration
-        # Handle both response formats
-        response_text: str = data.get("response", "")
-        if not response_text:
-            message = data.get("message", {})
-            response_text = (
-                message.get("content", "") if isinstance(message, dict) else ""
-            )
-        return response_text or None
+        return _stream_items(data)
 
 
 class OllamaEngine(RemoteEngine):
@@ -534,8 +557,9 @@ class OllamaEngine(RemoteEngine):
             extra_body: Request fields for the backend, sent as given.
 
         Returns:
-            Dict with "content" and "finish_reason", plus "tool_calls" when the
-            model returns tool calls.
+            Dict with "content" and "finish_reason", plus "reasoning" when
+            Ollama returns the model's thinking and "tool_calls" when the model
+            returns tool calls.
         """
         if messages:
             return self._generate_chat(
@@ -568,11 +592,7 @@ class OllamaEngine(RemoteEngine):
 
     def _post_generate(self, payload: dict[str, Any]) -> dict[str, Any]:
         """POST a prompt request to /api/generate and parse the result."""
-        data = self._post_json("/api/generate", payload, "generate")
-        return {
-            "content": data.get("response", ""),
-            "finish_reason": _ollama_finish_reason(data, has_tool_calls=False),
-        }
+        return _blocking_result(self._post_json("/api/generate", payload, "generate"))
 
     def _build_chat_payload(
         self,
@@ -626,12 +646,7 @@ class OllamaEngine(RemoteEngine):
         response_format: dict[str, Any] | None = None,
         extra_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Generate using chat API.
-
-        Returns:
-            Dict with "content" and "finish_reason", plus "tool_calls" when the
-            model returns tool calls.
-        """
+        """Generate using chat API; the result is as for generate()."""
         payload = self._build_chat_payload(
             messages,
             max_tokens,
@@ -646,16 +661,7 @@ class OllamaEngine(RemoteEngine):
             response_format=response_format,
         )
         _add_ollama_extra_body(payload, extra_body)
-        data = self._post_json("/api/chat", payload, "chat")
-        message = data.get("message", {})
-        tool_calls = message.get("tool_calls")
-        result: dict[str, Any] = {
-            "content": message.get("content", ""),
-            "finish_reason": _ollama_finish_reason(data, bool(tool_calls)),
-        }
-        if tool_calls:
-            result["tool_calls"] = tool_calls
-        return result
+        return _blocking_result(self._post_json("/api/chat", payload, "chat"))
 
     def _build_generate_payload(
         self,

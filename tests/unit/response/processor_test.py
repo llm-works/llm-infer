@@ -85,6 +85,57 @@ class TestResponseProcessorFeed:
         assert "hello" in output.getvalue()
 
 
+class _RecordingResolver(BaseResolver):
+    """Records the (type, content) of every event it handles."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.events: list[tuple[EventType, str]] = []
+
+    def handle(self, event: StreamEvent) -> None:
+        self.events.append((event.type, event.content))
+
+
+class TestResponseProcessorFeedReasoning:
+    """Reasoning given apart from the text reaches the resolver as think events."""
+
+    def test_reasoning_then_text(self) -> None:
+        resolver = _RecordingResolver()
+        processor = ResponseProcessor(resolver=resolver)
+        processor.feed_reasoning("2+2")
+        processor.feed_reasoning(", easy")
+        processor.feed("4")
+        processor.finish()  # the parser holds short text back until then
+        assert resolver.events == [
+            (EventType.THINK_START, ""),
+            (EventType.THINK_CONTENT, "2+2"),
+            (EventType.THINK_CONTENT, ", easy"),
+            (EventType.THINK_END, ""),
+            (EventType.TEXT, "4"),
+        ]
+
+    def test_tags_in_reasoning_are_not_parsed(self) -> None:
+        resolver = _RecordingResolver()
+        processor = ResponseProcessor(resolver=resolver)
+        processor.feed_reasoning("<think>")
+        assert resolver.events[-1] == (EventType.THINK_CONTENT, "<think>")
+
+    def test_finish_ends_open_reasoning(self) -> None:
+        resolver = _RecordingResolver()
+        processor = ResponseProcessor(resolver=resolver)
+        processor.feed_reasoning("cut off")
+        processor.finish()
+        assert resolver.events[-1] == (EventType.THINK_END, "")
+
+    def test_reset_forgets_open_reasoning(self) -> None:
+        resolver = _RecordingResolver()
+        processor = ResponseProcessor(resolver=resolver)
+        processor.feed_reasoning("partial")
+        processor.reset()
+        processor.finish()
+        assert (EventType.THINK_END, "") not in resolver.events
+
+
 class TestResponseProcessorFinish:
     """Test finish method."""
 

@@ -111,7 +111,7 @@ def _chunk(**delta: Any) -> bytes:
 def test_streamed_reasoning_is_shown_as_a_think_block(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The terminal styles reasoning by its tags, so they are put back for display."""
+    """Raw output (no processor) shows reasoning between <think> tags."""
     tool = _make_tool()
     buffer = Utf8StreamBuffer()
     tool._in_reasoning = False
@@ -134,3 +134,17 @@ def test_reasoning_left_open_at_the_end_is_closed(
     tool._process_sse_chunk(_chunk(reasoning="cut off"), buffer, None)
     tool._flush_stream(buffer, None)
     assert capsys.readouterr().out == "<think>cut off</think>"
+
+
+def test_reasoning_reaches_the_processor_as_reasoning() -> None:
+    """Styled output: reasoning goes to the processor by field, never as tags."""
+    tool = _make_tool()
+    buffer = Utf8StreamBuffer()
+    processor = MagicMock()
+    tool._in_reasoning = False
+    tool._process_sse_chunk(_chunk(reasoning="2+2"), buffer, processor)
+    tool._process_sse_chunk(_chunk(content="4"), buffer, processor)
+    tool._flush_stream(buffer, processor)
+    assert processor.feed_reasoning.call_args_list == [(("2+2",),)]
+    assert processor.feed.call_args_list == [(("4",),)]
+    processor.finish.assert_called_once()

@@ -97,6 +97,15 @@ class TestStep:
         assert results[0].result == "hello"
         assert "r1" not in h.running
 
+    def test_completion_tokens_count_reasoning_too(self) -> None:
+        e = _engine(generate_result={"content": "4", "reasoning": "2+2 is"})
+        e.count_tokens.side_effect = len
+        h = ContinuousBatchingHandler(e)
+        h.submit(_request("r1"))
+        results = h.step()
+        assert results[0].reasoning == "2+2 is"
+        assert results[0].completion_tokens == len("4") + len("2+2 is")
+
     def test_processes_multiple_in_one_step(self) -> None:
         h = ContinuousBatchingHandler(_engine())
         h.submit(_request("r1"))

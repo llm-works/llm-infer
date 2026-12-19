@@ -6,9 +6,14 @@ in integration."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
+from llm_infer.schemas.openai import ChatCompletionRequest
+from llm_infer.serving.api.openai import router
 from llm_infer.serving.api.openai.router import (
     _build_adapter_fallback_headers,
     _build_adapter_info,
@@ -201,6 +206,52 @@ def test_build_chat_response_puts_reasoning_in_the_standard_field() -> None:
     message = chat.choices[0].message.model_dump()
     assert message["reasoning"] == "2+2, easy"
     assert "thinking" not in message
+
+
+# ---------------------------------------------------------------------------
+# _handle_chat_non_streaming: reasoning from the engine and from tags
+# ---------------------------------------------------------------------------
+
+
+class TestChatNonStreamingReasoning:
+    def _message(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        response: InternalResponse,
+        effort: str | None,
+    ) -> Any:
+        async def submit(*_args: Any) -> InternalResponse:
+            return response
+
+        monkeypatch.setattr(router, "submit_inference", submit)
+        body = ChatCompletionRequest(
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+            reasoning_effort=effort,
+        )
+        chat = asyncio.run(
+            router._handle_chat_non_streaming(
+                MagicMock(), "r1", body, "m", MagicMock(), MagicMock()
+            )
+        )
+        return chat.choices[0].message
+
+    @pytest.mark.parametrize("effort", ["medium", "none", None])
+    def test_engine_reasoning_passes_through(
+        self, monkeypatch: pytest.MonkeyPatch, effort: str | None
+    ) -> None:
+        """The engine's own reasoning is never parsed and never lands in content."""
+        response = _completed_response(result="4")
+        response.reasoning = "2+2"
+        message = self._message(monkeypatch, response, effort)
+        assert (message.reasoning, message.content) == ("2+2", "4")
+
+    def test_tags_in_the_result_still_split_with_reasoning_on(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        response = _completed_response(result="<think>2+2</think>4")
+        message = self._message(monkeypatch, response, "medium")
+        assert (message.reasoning, message.content) == ("2+2", "4")
 
 
 # ---------------------------------------------------------------------------
