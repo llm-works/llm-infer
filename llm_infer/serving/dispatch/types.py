@@ -94,6 +94,18 @@ class Request:
         return {k: v for k, v in values.items() if v is not None}
 
 
+@dataclass(frozen=True, slots=True)
+class EngineResult:
+    """An engine's generate() result, whether it returned text or a dict."""
+
+    content: str
+    reasoning: str  # "" when the engine returned none apart from content
+    tool_calls: list[dict[str, Any]] | None
+    usage: dict[str, Any] | None
+    adapter: dict[str, Any] | None  # requested/actual/fallback/mtime/md5
+    finish_reason: FinishReason | None
+
+
 @dataclass
 class Response:
     """Internal inference response (queue message)."""
@@ -101,8 +113,8 @@ class Response:
     id: str
     status: RequestStatus
     result: str | None = None
-    # Reasoning the engine returned apart from the result; None if none
-    reasoning: str | None = None
+    # Reasoning the engine returned apart from the result; "" if none
+    reasoning: str = ""
     error: str | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None

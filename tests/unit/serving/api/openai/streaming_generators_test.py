@@ -19,6 +19,7 @@ from llm_infer.schemas.openai import FinishReason
 from llm_infer.serving.api.openai.streaming_generators import (
     ChatStreamingGenerator,
     CompletionStreamingGenerator,
+    StreamingGenerator,
     _extract_adapter_info,
     _map_finish_reason,
 )
@@ -126,6 +127,39 @@ def _final_finish_reason(events: list[str]) -> str:
     payload = json.loads(events[-2].removeprefix("data: ").strip())
     reason: str = payload["choices"][0]["finish_reason"]
     return reason
+
+
+# ---------------------------------------------------------------------------
+# StreamingGenerator base loop
+# ---------------------------------------------------------------------------
+
+
+class _EveryChunkGenerator(StreamingGenerator):
+    """Formats every chunk it is given, empty or not: it skips nothing itself."""
+
+    def create_delta_chunk(self, token: str, reasoning: str) -> str:
+        return f"data: {token}|{reasoning}\n\n"
+
+    def create_final_chunk(
+        self,
+        finish_reason: FinishReason,
+        tool_calls: list[dict[str, Any]] | None = None,
+        adapter: Any = None,
+    ) -> str:
+        return "data: final\n\n"
+
+
+class TestStreamingGeneratorLoop:
+    def test_empty_chunks_never_reach_the_subclass(self) -> None:
+        chunks = [
+            StreamChunk(id="r1", token="", reasoning=""),
+            StreamChunk(id="r1", token="a", reasoning=""),
+            StreamChunk(id="r1", token="", reasoning="b"),
+            StreamChunk(id="r1", token="", is_final=True, finish_reason="stop"),
+        ]
+        gen = _EveryChunkGenerator(MagicMock(spec=Logger), "r1", "m", _StubIPC(chunks))
+        result = asyncio.run(_collect(gen.stream(_request())))
+        assert result[:3] == ["data: a|\n\n", "data: |b\n\n", "data: final\n\n"]
 
 
 # ---------------------------------------------------------------------------
@@ -294,10 +328,10 @@ class TestChatStreamingGenerator:
         # role + 1 content (empty token skipped) + final + [DONE]
         assert len(result) == 4
 
-    def test_create_content_chunk_buffered_returns_empty(self) -> None:
+    def test_create_delta_chunk_buffered_returns_empty(self) -> None:
         gen = self._make(separator=_separator())
         # A possible tag start is held back until the next token
-        assert gen.create_content_chunk("<th", "") == ""
+        assert gen.create_delta_chunk("<th", "") == ""
 
     def test_final_chunk_flushes_held_back_reasoning(self) -> None:
         separator = _separator()
@@ -339,9 +373,9 @@ class TestCompletionStreamingGenerator:
         gen = self._make(chunks=[])
         assert gen.create_header_chunk() is None
 
-    def test_create_content_chunk(self) -> None:
+    def test_create_delta_chunk(self) -> None:
         gen = self._make()
-        result = gen.create_content_chunk("hello", "")
+        result = gen.create_delta_chunk("hello", "")
         assert "data:" in result
         assert "hello" in result
 

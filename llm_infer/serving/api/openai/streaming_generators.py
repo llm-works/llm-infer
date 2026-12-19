@@ -76,11 +76,12 @@ class StreamingGenerator(ABC):
         return None
 
     @abstractmethod
-    def create_content_chunk(self, token: str, reasoning: str) -> str:
+    def create_delta_chunk(self, token: str, reasoning: str) -> str:
         """Create SSE event for a token and the reasoning the engine sent with it.
 
-        Returns SSE-formatted string, or empty string if there is nothing to
-        send yet (e.g., the reasoning separator waits for a complete tag).
+        Never called with both empty. Returns SSE-formatted string, or empty
+        string if there is nothing to send yet (e.g., the reasoning separator
+        waits for a complete tag).
         """
 
     @abstractmethod
@@ -125,8 +126,8 @@ class StreamingGenerator(ABC):
                 async for chunk in chunks:  # ends after the final chunk
                     if chunk.is_final:
                         final = chunk
-                    elif event := self.create_content_chunk(
-                        chunk.token, chunk.reasoning
+                    elif (chunk.token or chunk.reasoning) and (
+                        event := self.create_delta_chunk(chunk.token, chunk.reasoning)
                     ):
                         yield event
         except (asyncio.CancelledError, GeneratorExit):
@@ -206,13 +207,13 @@ class ChatStreamingGenerator(StreamingGenerator):
         )
         return format_sse_event(chunk.model_dump_json())
 
-    def create_content_chunk(self, token: str, reasoning: str) -> str:
-        """Create content chunk for chat, reasoning in its own field."""
+    def create_delta_chunk(self, token: str, reasoning: str) -> str:
+        """Create delta chunk for chat, reasoning in its own field."""
         content = token
         if self._separator and token:
             tagged, content = self._separator.process(token)
             reasoning += tagged
-        if not reasoning and not content:  # empty, or held back by the separator
+        if not reasoning and not content:  # held back by the separator
             return ""
         chunk = create_chat_chunk(
             request_id=self.request_id,
@@ -247,9 +248,9 @@ class ChatStreamingGenerator(StreamingGenerator):
 class CompletionStreamingGenerator(StreamingGenerator):
     """Streaming generator for legacy completions."""
 
-    def create_content_chunk(self, token: str, reasoning: str) -> str:
-        """Create content chunk for completion; completions carry no reasoning."""
-        if not token:
+    def create_delta_chunk(self, token: str, reasoning: str) -> str:
+        """Create text chunk for completion; completions carry no reasoning."""
+        if not token:  # a reasoning-only chunk: dropped, completions have no field
             return ""
         chunk = create_completion_chunk(
             request_id=self.request_id,
