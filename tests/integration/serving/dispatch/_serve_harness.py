@@ -142,28 +142,79 @@ def _start_external_vllm(binary: Path, model_dir: Path) -> int:
     return _read_port(proc, model_dir / "vllm.port", "external vllm to listen")
 
 
+def prepare_model_dir(tmp_path: Path) -> tuple[Path, Path]:
+    """Create the model directory and the stand-in vllm binary."""
+    model_dir = tmp_path / MODEL_NAME
+    model_dir.mkdir()
+    return model_dir, _fake_vllm_binary(tmp_path)
+
+
+def launch_serve(
+    model_dir: Path,
+    binary: Path,
+    vllm_port: int,
+    options: dict[str, Any],
+    stderr: int | None = None,
+) -> subprocess.Popen[bytes]:
+    """Start serve; see _serve_procs.py for options. The caller stops it."""
+    # Run as a script, so the repo root must be on the path to import llm_infer
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+    return subprocess.Popen(
+        [sys.executable, str(PROCS), "serve", str(model_dir), str(vllm_port)]
+        + [str(binary), json.dumps(options)],
+        env=env,
+        stderr=stderr,
+        start_new_session=True,
+    )
+
+
+def _api_port(proc: subprocess.Popen[bytes], model_dir: Path) -> int:
+    """The port serve's API bound, even if serve has exited since."""
+    path = model_dir / "api.port"
+    wait_for(
+        lambda: path.exists() or proc.poll() is not None,
+        60.0,
+        "serve to bind its API port",
+    )
+    if not path.exists():
+        raise AssertionError(f"exited with {proc.returncode} before binding its API")
+    return int(path.read_text())
+
+
+def _start_serve(
+    model_dir: Path, binary: Path, options: dict[str, Any]
+) -> tuple[subprocess.Popen[bytes], int]:
+    """Start serve; return it and its API port.
+
+    With auto_start, the vLLM port is picked up front and released (serve passes
+    it to the vLLM it starts), so the OS can give serve's API that same port.
+    serve then refuses to start, and it is started again with a new vLLM port.
+    """
+    for _ in range(3):
+        if options["auto_start"]:
+            vllm_port = free_port()
+        else:
+            vllm_port = _start_external_vllm(binary, model_dir)
+        proc = launch_serve(model_dir, binary, vllm_port, options)
+        try:
+            api_port = _api_port(proc, model_dir)
+        except BaseException:
+            kill_leftovers(proc, model_dir)
+            raise
+        if api_port != vllm_port:
+            return proc, api_port
+        kill_leftovers(proc, model_dir)
+        (model_dir / "api.port").unlink()
+    raise AssertionError("serve's API got the vLLM port on every try")
+
+
 @contextmanager
 def running_serve(tmp_path: Path, **options: Any) -> Iterator[Serve]:
     """Run serve until the block ends; see _serve_procs.py for options."""
     auto_start = options.setdefault("auto_start", True)
-    model_dir = tmp_path / MODEL_NAME
-    model_dir.mkdir()
-    binary = _fake_vllm_binary(tmp_path)
-    # serve passes the port to the vLLM it starts, so it is picked up front
-    vllm_port = free_port() if auto_start else _start_external_vllm(binary, model_dir)
-
-    # Run as a script, so the repo root must be on the path to import llm_infer
-    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
-    proc = subprocess.Popen(
-        [sys.executable, str(PROCS), "serve", str(model_dir), str(vllm_port)]
-        + [str(binary), json.dumps(options)],
-        env=env,
-        start_new_session=True,
-    )
+    model_dir, binary = prepare_model_dir(tmp_path)
+    proc, api_port = _start_serve(model_dir, binary, options)
     try:
-        api_port = _read_port(
-            proc, model_dir / "api.port", "serve to bind its API port"
-        )
         serve = Serve(proc, api_port, model_dir, auto_start)
         health = f"{serve.base_url}/health"
         wait_running(
@@ -171,10 +222,10 @@ def running_serve(tmp_path: Path, **options: Any) -> Iterator[Serve]:
         )
         yield serve
     finally:
-        _kill_leftovers(proc, model_dir)
+        kill_leftovers(proc, model_dir)
 
 
-def _kill_leftovers(proc: subprocess.Popen[bytes], model_dir: Path) -> None:
+def kill_leftovers(proc: subprocess.Popen[bytes], model_dir: Path) -> None:
     """Never leave processes behind, whatever the test outcome."""
     for pgid_source in (proc.pid, _vllm_pid(model_dir)):
         if pgid_source is None:

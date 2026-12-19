@@ -225,6 +225,49 @@ class TestWarmupConcurrency:
 # ---------------------------------------------------------------------------
 
 
+class TestEngineAddress:
+    @pytest.mark.parametrize(
+        ("host", "port", "address"),
+        [
+            ("http://localhost", 8100, ("localhost", 8100)),
+            ("127.0.0.1", 8100, ("127.0.0.1", 8100)),
+            ("http://gpu-box:9999", 8100, ("gpu-box", 8100)),  # port setting wins
+        ],
+    )
+    def test_vllm_server_uses_host_and_port(
+        self, host: str, port: int, address: tuple[str, int]
+    ) -> None:
+        config = InferenceConfig()
+        config.engines.vllm_server.host = host
+        config.engines.vllm_server.port = port
+        assert VLLMServerEngineFactory().address(config) == address
+        # The same address the engine connects to
+        assert config.engines.vllm_server.base_url.endswith(
+            f"{address[0]}:{address[1]}"
+        )
+
+    @pytest.mark.parametrize(
+        ("host", "address"),
+        [
+            ("http://localhost:11434", ("localhost", 11434)),
+            ("http://gpu-box", ("gpu-box", 80)),
+            ("https://gpu-box", ("gpu-box", 443)),
+        ],
+    )
+    def test_ollama_uses_the_host_url(
+        self, host: str, address: tuple[str, int]
+    ) -> None:
+        config = InferenceConfig()
+        config.engines.ollama.host = host
+        assert OllamaEngineFactory().address(config) == address
+
+    @pytest.mark.parametrize(
+        "factory", [NativeEngineFactory, VLLMEngineFactory, PEFTEngineFactory]
+    )
+    def test_in_process_engines_have_none(self, factory: type) -> None:
+        assert factory().address(InferenceConfig()) is None
+
+
 class TestEngineRegistry:
     @pytest.mark.parametrize(
         "name,cls",

@@ -77,6 +77,29 @@ def _select_handler_type(config: InferenceConfig) -> str:
     return config.dispatch.handler_fallback
 
 
+def _refuse_own_api(config: InferenceConfig, server: Server) -> None:
+    """Raise ValueError if the engine is set to connect to server itself."""
+    address = get_engine_factory(config.backends.engine).address(config)
+    if address is not None and server.is_own_address(*address):
+        raise ValueError(_own_api_error(config, address, server.port))
+
+
+def _own_api_error(
+    config: InferenceConfig, address: tuple[str, int], api_port: int
+) -> str:
+    """The startup error for an engine that points at this server's own API."""
+    engine = config.backends.engine
+    host, port = address
+    api = f"api.host {config.api.host}, port {api_port}"
+    if config.api.port == 0:
+        api += ", picked by the OS for api.port 0"
+    section = "engines." + engine.replace("-", "_")
+    return (
+        f"the {engine} engine's address {host}:{port} is this server's own API "
+        f"({api}); change {section} or api.port"
+    )
+
+
 def create_handler(lg: Logger, engine: Any, config: InferenceConfig) -> Any:
     """Create a request handler for the engine using factory pattern."""
     handler_type = _select_handler_type(config)
@@ -94,12 +117,13 @@ class BootSequence:
 
     Phases:
         1. start_server() - Start HTTP server (health returns 'initializing')
-        2. load_engine() - Load model weights (heavy, triggers torch import)
-        3. create_handler() - Create request handler
-        4. warmup() - Run warmup query if configured
-        5. mark_ready() - Health now returns 'ok'
-        6. start_admin() - Admin listener (release / reacquire), if enabled
-        7. run_loop() - Process requests until shutdown
+        2. check_engine_address() - Refuse an engine address that is this API
+        3. load_engine() - Load model weights (heavy, triggers torch import)
+        4. create_handler() - Create request handler
+        5. warmup() - Run warmup query if configured
+        6. mark_ready() - Health now returns 'ok'
+        7. start_admin() - Admin listener (release / reacquire), if enabled
+        8. run_loop() - Process requests until shutdown
     """
 
     def __init__(self, config: InferenceConfig, lg: Logger) -> None:
@@ -159,8 +183,19 @@ class BootSequence:
             raise RuntimeError("api_port is known once start_server() has run")
         return self._server.port
 
+    def check_engine_address(self) -> None:
+        """Phase 2: Refuse an engine address that is this server's own API.
+
+        Raises:
+            ValueError: The engine would connect to this server (vllm-server
+                would take it for a running vLLM and never start one).
+        """
+        if self._server is None:
+            raise RuntimeError("the engine address is checked once start_server() ran")
+        _refuse_own_api(self._config, self._server)
+
     def load_engine(self) -> None:
-        """Phase 2: Load model and create engine.
+        """Phase 3: Load model and create engine.
 
         This is the heavy phase - triggers torch import and loads weights.
         Also creates PEFT engine if enabled (lazy-loaded on first use).
@@ -210,7 +245,7 @@ class BootSequence:
         )
 
     def create_handler(self) -> None:
-        """Phase 3: Create request handler."""
+        """Phase 4: Create request handler."""
         handler_type = _select_handler_type(self._config)
         self._handler = create_handler(self._lg, self._engine, self._config)
         self._lg.info("handler created", extra={"type": handler_type})
@@ -219,7 +254,7 @@ class BootSequence:
             self._configure_adapters(adapter_base_path)
 
     def warmup(self) -> None:
-        """Phase 4: Run warmup query if configured."""
+        """Phase 5: Run warmup query if configured."""
         factory = get_engine_factory(self._config.backends.engine)
         if not factory.warmup_enabled(self._config):
             return
@@ -231,13 +266,13 @@ class BootSequence:
         )
 
     def mark_ready(self) -> None:
-        """Phase 5: Mark server as ready to accept requests."""
+        """Phase 6: Mark server as ready to accept requests."""
         self._ready.value = True
         self._backend_state.set(BackendState.SERVING)
         self._lg.info("ready to serve requests")
 
     def start_admin(self) -> None:
-        """Phase 6: Start the admin listener (release / reacquire), if enabled."""
+        """Phase 7: Start the admin listener (release / reacquire), if enabled."""
         if not self._config.admin.enabled:
             return
         assert self._handler is not None
@@ -269,7 +304,7 @@ class BootSequence:
         self._engine.set_adapters(adapters)
 
     def run_loop(self) -> None:
-        """Phase 7: Run main request loop until shutdown."""
+        """Phase 8: Run main request loop until shutdown."""
         assert self._handler is not None, "create_handler() must be called first"
         assert self._server is not None, "start_server() must be called first"
         inbox = self._server.inbox
@@ -292,6 +327,7 @@ class BootSequence:
 
         try:
             self.start_server()
+            self.check_engine_address()
             self.load_engine()
             self.create_handler()
             self.warmup()
