@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 from appinfra.log import Logger
 
+from llm_infer.engines.protocol import Reasoning
 from llm_infer.serving.dispatch.handler import (
     AdapterError,
     _stable_adapter_int_id,
@@ -317,6 +318,7 @@ class TestBuildSuccessResponse:
         resp = h._build_success_response(
             _request("r1"),
             "result",
+            "why",
             None,
             "stop",
             usage={"prompt_tokens": 10, "completion_tokens": 5},
@@ -324,13 +326,14 @@ class TestBuildSuccessResponse:
         assert resp.id == "r1"
         assert resp.status == RequestStatus.COMPLETED
         assert resp.result == "result"
+        assert resp.reasoning == "why"
         assert resp.prompt_tokens == 10
         assert resp.completion_tokens == 5
 
     def test_without_usage_falls_back_to_count_tokens(self) -> None:
         h = _handler()
         h.engine.count_tokens.side_effect = [7, 3]  # type: ignore[attr-defined]
-        resp = h._build_success_response(_request("r1"), "result", None, None)
+        resp = h._build_success_response(_request("r1"), "result", None, None, None)
         assert resp.prompt_tokens == 7
         assert resp.completion_tokens == 3
 
@@ -339,6 +342,7 @@ class TestBuildSuccessResponse:
         resp = h._build_success_response(
             _request("r1"),
             "",
+            None,
             [{"name": "f"}],
             "tool_calls",
             usage={"prompt_tokens": 1, "completion_tokens": 1},
@@ -370,8 +374,20 @@ class TestProcessBlockingRequest:
         }
         resp = h._process_blocking_request(_request("r1"))
         assert resp.result == "world"
+        assert resp.reasoning is None
         assert resp.prompt_tokens == 2
         assert resp.finish_reason == "length"
+
+    def test_reasoning_kept_apart_from_result(self) -> None:
+        h = _handler()
+        h.engine.generate.return_value = {  # type: ignore[attr-defined]
+            "content": "4",
+            "reasoning": "2+2",
+            "usage": {"prompt_tokens": 2, "completion_tokens": 3},
+        }
+        resp = h._process_blocking_request(_request("r1"))
+        assert resp.result == "4"
+        assert resp.reasoning == "2+2"
 
     def test_adapter_error(self) -> None:
         h = _handler(lg=MagicMock(spec=Logger))
@@ -494,6 +510,16 @@ class TestProcessStreamingRequest:
             isinstance(item, StreamChunk) and not item.is_final for item in q.items
         )
         assert any(isinstance(item, StreamChunk) and item.is_final for item in q.items)
+
+    def test_reasoning_items_go_in_their_own_field(self) -> None:
+        q = ResponseQueueFake()
+        h = _handler(response_q=q)
+        stream = self._make_stream()
+        stream.__iter__ = lambda self: iter([Reasoning("why"), "answer"])
+        h.engine.generate_stream_sync.return_value = stream  # type: ignore[attr-defined]
+        h._process_streaming_request(_request("r1", stream=True))
+        sent = [(c.reasoning, c.token) for c in q.items if not c.is_final]
+        assert sent == [("why", ""), ("", "answer")]
 
     def test_streaming_adapter_error(self) -> None:
         q = ResponseQueueFake()

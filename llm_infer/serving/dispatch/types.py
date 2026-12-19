@@ -101,6 +101,8 @@ class Response:
     id: str
     status: RequestStatus
     result: str | None = None
+    # Reasoning the engine returned apart from the result; None if none
+    reasoning: str | None = None
     error: str | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
@@ -142,6 +144,7 @@ class StreamChunk:
 
     id: str  # Request ID this chunk belongs to
     token: str  # The token text
+    reasoning: str = ""  # Reasoning text the engine returned apart from tokens
     is_final: bool = False  # True for the last chunk
     finish_reason: FinishReason | None = None  # Only on final
     error: str | None = None  # Set on the final chunk when generation failed

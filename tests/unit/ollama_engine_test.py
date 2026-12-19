@@ -98,18 +98,18 @@ class TestOllamaStreamingIteratorProcessLine:
             payload={"model": "test"},
         )
 
-    def test_empty_line_returns_none(self) -> None:
+    def test_empty_line_returns_nothing(self) -> None:
         """Test empty lines are skipped."""
         iterator = self._create_iterator()
-        assert iterator._process_line("") is None
-        assert iterator._process_line("   ") is None
-        assert iterator._process_line("\n") is None
+        assert iterator._process_line("") == []
+        assert iterator._process_line("   ") == []
+        assert iterator._process_line("\n") == []
 
     def test_generate_format_extracts_response(self) -> None:
         """Test parsing /api/generate response format."""
         iterator = self._create_iterator()
         result = iterator._process_line('{"response": "Hello", "done": false}')
-        assert result == "Hello"
+        assert result == ["Hello"]
 
     def test_chat_format_extracts_content(self) -> None:
         """Test parsing /api/chat response format."""
@@ -117,13 +117,13 @@ class TestOllamaStreamingIteratorProcessLine:
         result = iterator._process_line(
             '{"message": {"content": "World"}, "done": false}'
         )
-        assert result == "World"
+        assert result == ["World"]
 
-    def test_empty_response_returns_none(self) -> None:
-        """Test empty response text returns None."""
+    def test_empty_response_returns_nothing(self) -> None:
+        """Test empty response text returns no items."""
         iterator = self._create_iterator()
         result = iterator._process_line('{"response": "", "done": false}')
-        assert result is None
+        assert result == []
 
     def test_done_true_sets_finished(self) -> None:
         """Test done=true sets finish state and raises StopIteration."""
@@ -153,7 +153,7 @@ class TestOllamaStreamingIteratorProcessLine:
         result = iterator._process_line(
             '{"response": "final", "done": true, "eval_count": 1}'
         )
-        assert result == "final"
+        assert result == ["final"]
         assert iterator._finished is True
 
     def test_malformed_json_raises(self) -> None:

@@ -10,6 +10,7 @@ import json
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
 from appinfra.log import Logger
 from appinfra.runtime import ChanClosedError, StoppedError
 
@@ -188,6 +189,24 @@ class TestChatStreamingGenerator:
         assert _joined(result, "content") == "<think></think>4"
         assert _joined(result, "reasoning") == ""
 
+    @pytest.mark.parametrize("with_separator", [True, False])
+    def test_engine_reasoning_streams_in_its_own_field(
+        self, with_separator: bool
+    ) -> None:
+        """Reasoning the engine sent apart goes out as is, reasoning on or off."""
+        chunks = [
+            StreamChunk(id="r1", token="", reasoning="2+2,"),
+            StreamChunk(id="r1", token="", reasoning=" easy"),
+            StreamChunk(id="r1", token="4"),
+            StreamChunk(id="r1", token="", is_final=True, finish_reason="stop"),
+        ]
+        separator = _separator() if with_separator else None
+        gen = self._make(chunks=chunks, separator=separator)
+        result = asyncio.run(_collect(gen.stream(_request())))
+        assert _joined(result, "reasoning") == "2+2, easy"
+        assert _joined(result, "content") == "4"
+        assert "<think>" not in "".join(result)
+
     def test_timeout_emits_error_event(self) -> None:
         gen = self._make(raise_exc=TimeoutError("ipc timeout"))
         result = asyncio.run(_collect(gen.stream(_request())))
@@ -278,7 +297,7 @@ class TestChatStreamingGenerator:
     def test_create_content_chunk_buffered_returns_empty(self) -> None:
         gen = self._make(separator=_separator())
         # A possible tag start is held back until the next token
-        assert gen.create_content_chunk("<th") == ""
+        assert gen.create_content_chunk("<th", "") == ""
 
     def test_final_chunk_flushes_held_back_reasoning(self) -> None:
         separator = _separator()
@@ -322,9 +341,21 @@ class TestCompletionStreamingGenerator:
 
     def test_create_content_chunk(self) -> None:
         gen = self._make()
-        result = gen.create_content_chunk("hello")
+        result = gen.create_content_chunk("hello", "")
         assert "data:" in result
         assert "hello" in result
+
+    def test_reasoning_is_dropped(self) -> None:
+        """Completions have no reasoning field: reasoning-only chunks send nothing."""
+        chunks = [
+            StreamChunk(id="r1", token="", reasoning="thinking"),
+            StreamChunk(id="r1", token="hello"),
+            StreamChunk(id="r1", token="", is_final=True, finish_reason="stop"),
+        ]
+        gen = self._make(chunks=chunks)
+        result = asyncio.run(_collect(gen.stream(_request())))
+        assert len(result) == 3  # 1 content + final + [DONE]
+        assert "thinking" not in "".join(result)
 
     def test_create_final_chunk(self) -> None:
         gen = self._make()

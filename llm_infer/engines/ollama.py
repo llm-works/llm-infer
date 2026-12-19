@@ -25,6 +25,7 @@ import httpx
 from appinfra.log import Logger
 
 from ..schemas.openai import FinishReason
+from .protocol import StreamItem
 from .remote import LineStream, RemoteEngine, add_extra_body, truncate_embedding
 
 if TYPE_CHECKING:
@@ -175,8 +176,8 @@ class OllamaStreamingIterator(LineStream):
 
         return response or None
 
-    def _process_line(self, line: str) -> str | None:
-        """Process a single stream line, returning text chunk if present.
+    def _process_line(self, line: str) -> list[StreamItem]:
+        """Process a single stream line, returning its text chunk if present.
 
         Handles both /api/generate and /api/chat response formats:
         - generate: {"response": "text", "done": false}
@@ -186,12 +187,12 @@ class OllamaStreamingIterator(LineStream):
             json.JSONDecodeError: If line contains malformed JSON.
         """
         if not line.strip():
-            return None
+            return []
         data = json.loads(line)
         if data.get("done", False):
             result = self._handle_completion(data)
             if result:
-                return result
+                return [result]
             raise StopIteration
         # Handle both response formats
         response_text: str = data.get("response", "")
@@ -200,7 +201,7 @@ class OllamaStreamingIterator(LineStream):
             response_text = (
                 message.get("content", "") if isinstance(message, dict) else ""
             )
-        return response_text or None
+        return [response_text] if response_text else []
 
 
 class OllamaEngine(RemoteEngine):

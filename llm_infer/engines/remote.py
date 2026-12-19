@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import deque
 from collections.abc import Iterator
 from typing import Any, NoReturn, Self
 
@@ -18,6 +19,7 @@ import httpx
 from appinfra.log import Logger
 
 from ..schemas.openai import FinishReason
+from .protocol import StreamItem
 
 
 def truncate_embedding(embedding: list[float], dimensions: int | None) -> list[float]:
@@ -79,9 +81,10 @@ class RemoteEngine:
 class LineStream:
     """Iterator over a streaming HTTP response, read line by line.
 
-    Subclasses implement _process_line: it returns a text chunk, None to read
-    the next line, or raises StopIteration once the stream is complete. The
-    server's name goes into the error raised for a line that is not JSON.
+    Subclasses implement _process_line: it returns the line's stream items (an
+    empty list to read the next line), or raises StopIteration once the stream
+    is complete. The server's name goes into the error raised for a line that
+    is not JSON.
     """
 
     _server_name: str
@@ -100,6 +103,8 @@ class LineStream:
         self._response: httpx.Response | None = None
         self._line_iter: Iterator[str] | None = None
         self._finished = False
+        # Items of the last line not yet returned (a line can hold several)
+        self._pending: deque[StreamItem] = deque()
 
         # Final stats (populated when generation completes)
         self.prompt_tokens: int = 0
@@ -116,11 +121,11 @@ class LineStream:
         self._response = self._stream_context.__enter__()
         self._line_iter = self._response.iter_lines()
 
-    def _process_line(self, line: str) -> str | None:
+    def _process_line(self, line: str) -> list[StreamItem]:
         """Parse one line of the stream; see the class docstring."""
         raise NotImplementedError
 
-    def __iter__(self) -> Iterator[str]:
+    def __iter__(self) -> Iterator[StreamItem]:
         return self
 
     def __enter__(self) -> Self:
@@ -146,7 +151,13 @@ class LineStream:
     def _on_closed(self) -> None:
         """Called once the response is closed."""
 
-    def __next__(self) -> str:
+    def __next__(self) -> StreamItem:
+        if not self._pending:
+            self._pending.extend(self._next_line_items())
+        return self._pending.popleft()
+
+    def _next_line_items(self) -> list[StreamItem]:
+        """Read lines until one has items; raise StopIteration at the end."""
         if self._finished:
             raise StopIteration
         if self._line_iter is None:
@@ -156,11 +167,11 @@ class LineStream:
         try:
             while True:
                 line = next(self._line_iter)
-                if result := self._process_line(line):
+                if items := self._process_line(line):
                     # Clean up if this was the final chunk (done with content)
                     if self._finished:
                         self._cleanup()
-                    return result
+                    return items
         except json.JSONDecodeError as e:
             self._lg.warning(
                 self._malformed_message, extra={"line": line[:100], "exception": e}

@@ -112,11 +112,10 @@ class ContinuousBatchingHandler(RequestHandler):
                 id=req_id,
                 status=RequestStatus.COMPLETED,
                 result=text,
+                reasoning=self._result_field(result, "reasoning"),
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
-                finish_reason=(
-                    result.get("finish_reason") if isinstance(result, dict) else None
-                ),
+                finish_reason=self._result_field(result, "finish_reason"),
             )
         except Exception as e:
             return failure_response(req_id, e)

@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from llm_infer.engines.protocol import StreamItem
 from llm_infer.engines.remote import LineStream, RemoteEngine, truncate_embedding
 
 
@@ -50,7 +51,7 @@ class TestRemoteEngine:
 
 
 class _EchoStream(LineStream):
-    """Yields each line; an empty line ends the stream, "bad" fails to parse."""
+    """Yields each line's words; an empty line ends the stream, "bad" fails to parse."""
 
     _server_name = "Echo"
     _malformed_message = "malformed JSON in echo stream"
@@ -59,12 +60,14 @@ class _EchoStream(LineStream):
         super().__init__(*args)
         self.closed = 0
 
-    def _process_line(self, line: str) -> str | None:
+    def _process_line(self, line: str) -> list[StreamItem]:
         if not line:
             raise StopIteration
         if line == "bad":
             raise KeyError("choices")
-        return line
+        if line.startswith("last"):  # the final line, with content
+            self._finished = True
+        return list(line.split())
 
     def _on_closed(self) -> None:
         self.closed += 1
@@ -85,6 +88,15 @@ class TestLineStream:
     def test_yields_lines_until_the_end(self) -> None:
         stream, stream_ctx = _stream(iter(["a", "b", ""]))
         assert list(stream) == ["a", "b"]
+        stream_ctx.__exit__.assert_called_once()
+
+    def test_yields_every_item_of_a_line_in_order(self) -> None:
+        stream, _ = _stream(iter(["a b", " ", "c", ""]))
+        assert list(stream) == ["a", "b", "c"]
+
+    def test_final_line_items_all_come_out_after_close(self) -> None:
+        stream, stream_ctx = _stream(iter(["last x y", "never read"]))
+        assert list(stream) == ["last", "x", "y"]
         stream_ctx.__exit__.assert_called_once()
 
     def test_transport_error_closes_and_reraises(self) -> None:

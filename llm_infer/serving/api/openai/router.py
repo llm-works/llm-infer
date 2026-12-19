@@ -96,6 +96,11 @@ def _extract_and_separate_thinking(
     return extract_thinking(text, open_tags, close_tags)
 
 
+def _join_reasoning(engine: str | None, tagged: str | None) -> str | None:
+    """Join the engine's own reasoning and any found in tags; None if neither."""
+    return "".join(part for part in (engine, tagged) if part) or None
+
+
 def _convert_tool_calls(
     tool_calls: list[dict[str, Any]] | None,
 ) -> list[ToolCall] | None:
@@ -229,9 +234,12 @@ async def _handle_chat_non_streaming(
         return response
     raise_for_error_status(response)
 
-    reasoning, content = _extract_and_separate_thinking(
+    tag_reasoning, content = _extract_and_separate_thinking(
         response.result or "", body.reasoning_requested, model_config
     )
+    # The engine's own reasoning passes through even when reasoning is off: the
+    # switch only decides whether tags in the text are parsed
+    reasoning = _join_reasoning(getattr(response, "reasoning", None), tag_reasoning)
     tool_calls = _convert_tool_calls(getattr(response, "tool_calls", None))
     has_tool_calls = bool(tool_calls)
     finish_reason = _determine_chat_finish_reason(response, body, has_tool_calls)

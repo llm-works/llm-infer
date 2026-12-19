@@ -14,6 +14,7 @@ import yaml
 
 from ...context import Event, RequestContext
 from ...engines.inflight import RequestAbortedError
+from ...engines.protocol import Reasoning
 from ...schemas.openai import FinishReason
 from ..adapters import validate_adapter_key
 from .types import (
@@ -516,10 +517,16 @@ class RequestHandler(ABC):
             )
         return result, None, None, None
 
+    @staticmethod
+    def _result_field(result: str | dict[str, Any], key: str) -> Any:
+        """Return a field of an engine result; None for a plain-text result."""
+        return result.get(key) if isinstance(result, dict) else None
+
     def _build_success_response(
         self,
         request: Request,
         result_text: str,
+        reasoning: str | None,
         tool_calls: list[dict[str, Any]] | None,
         finish_reason: FinishReason | None,
         usage: dict[str, Any] | None = None,
@@ -545,6 +552,7 @@ class RequestHandler(ABC):
             id=request.id,
             status=RequestStatus.COMPLETED,
             result=result_text,
+            reasoning=reasoning,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             tool_calls=tool_calls,
@@ -566,11 +574,14 @@ class RequestHandler(ABC):
             adapter_info = self._build_adapter_info_from_result(
                 adapter_dict, fallback_adapter
             )
-            finish_reason = (
-                result.get("finish_reason") if isinstance(result, dict) else None
-            )
             return self._build_success_response(
-                request, result_text, tool_calls, finish_reason, usage, adapter_info
+                request,
+                result_text,
+                self._result_field(result, "reasoning"),
+                tool_calls,
+                self._result_field(result, "finish_reason"),
+                usage,
+                adapter_info,
             )
         except AdapterError as e:
             if self._lg:
@@ -584,8 +595,11 @@ class RequestHandler(ABC):
     def _stream_tokens_to_queue(self, request: Request, stream: Any) -> None:
         """Stream tokens from generator to the reply sink."""
         assert self._response_q is not None
-        for token in stream:
-            chunk = StreamChunk(id=request.id, token=token)
+        for item in stream:
+            if isinstance(item, Reasoning):
+                chunk = StreamChunk(id=request.id, token="", reasoning=item.text)
+            else:
+                chunk = StreamChunk(id=request.id, token=item)
             self._response_q.put(chunk)
 
     def _build_adapter_info_from_result(

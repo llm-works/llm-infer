@@ -6,6 +6,7 @@
 Provides a high-level interface for processing LLM response streams.
 """
 
+from .events import EventType, StreamEvent
 from .parsers.think import ThinkTagParser
 from .protocols import Parser, Resolver
 from .resolvers.terminal import TerminalResolver
@@ -56,6 +57,7 @@ class ResponseProcessor:
         """
         self._parser = parser or create_default_parser()
         self._resolver = resolver or TerminalResolver()
+        self._in_reasoning = False  # inside reasoning given by feed_reasoning()
 
     @property
     def parser(self) -> Parser:
@@ -73,8 +75,26 @@ class ResponseProcessor:
         Args:
             token: Text chunk from the stream.
         """
+        self._end_reasoning()
         for event in self._parser.feed(token):
             self._resolver.handle(event)
+
+    def feed_reasoning(self, text: str) -> None:
+        """Process reasoning the source returned apart from the answer text.
+
+        It reaches the resolver as think events, with no tag parsing; the next
+        feed() or finish() ends the reasoning block.
+        """
+        if not self._in_reasoning:
+            self._resolver.handle(StreamEvent(EventType.THINK_START))
+            self._in_reasoning = True
+        self._resolver.handle(StreamEvent(EventType.THINK_CONTENT, text))
+
+    def _end_reasoning(self) -> None:
+        """Close the reasoning block feed_reasoning() opened, if one is open."""
+        if self._in_reasoning:
+            self._resolver.handle(StreamEvent(EventType.THINK_END))
+            self._in_reasoning = False
 
     def finish(self) -> None:
         """Finish processing and finalize output.
@@ -82,6 +102,7 @@ class ResponseProcessor:
         Flushes any remaining content from the parser and calls
         the resolver's finish method.
         """
+        self._end_reasoning()
         for event in self._parser.flush():
             self._resolver.handle(event)
         self._resolver.finish()
@@ -93,3 +114,4 @@ class ResponseProcessor:
         """
         self._parser.reset()
         self._resolver.reset()
+        self._in_reasoning = False
