@@ -20,7 +20,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterator
+import os
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Callable,
+    Generator,
+    Iterator,
+)
 from contextlib import asynccontextmanager, contextmanager
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -61,13 +68,17 @@ async def _close_async(client: anthropic.AsyncAnthropic) -> None:
     await client.close()
 
 
-def _send_key_as_x_api_key(request: httpx2.Request) -> httpx2.Request:
-    """Move the SDK's bearer credential into X-Api-Key."""
-    auth = request.headers.get("Authorization", "")
-    if auth.startswith("Bearer "):
-        del request.headers["Authorization"]
-        request.headers["X-Api-Key"] = auth.removeprefix("Bearer ")
-    return request
+def _x_api_key_auth(key: str) -> Callable[[httpx2.Request], httpx2.Request]:
+    """An httpx2 auth that moves ``Bearer <key>``, and no other credential, to X-Api-Key."""
+    bearer = f"Bearer {key}"
+
+    def auth(request: httpx2.Request) -> httpx2.Request:
+        if request.headers.get("Authorization") == bearer:
+            del request.headers["Authorization"]
+            request.headers["X-Api-Key"] = key
+        return request
+
+    return auth
 
 
 class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
@@ -106,7 +117,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         api_key: str | Envelope | None = None,
         base_url: str | None = None,
         max_tokens: int = 4096,
-        api_key_header: ApiKeyHeader = "authorization",
+        api_key_header: str = "authorization",
     ) -> None:
         """Initialize the backend.
 
@@ -121,15 +132,11 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
                 lets the SDK fall back to the ``ANTHROPIC_API_KEY`` env var.
             base_url: Base URL override (for proxies).
             max_tokens: Default max tokens for responses.
-            api_key_header: Header the key is sent in: ``authorization``
+            api_key_header: Header the key is sent in, any case: ``authorization``
                 (``Bearer``, the SDK's) or ``x-api-key``, for a gateway at
                 ``base_url`` that reads only that one.
         """
-        if api_key_header not in ("authorization", "x-api-key"):
-            raise ValueError(
-                "api_key_header must be 'authorization' or 'x-api-key', "
-                f"got {api_key_header!r}"
-            )
+        header = _parse_api_key_header(api_key_header)
         super().__init__(lg, name, ctx, default_model)
         try:
             import anthropic as anthropic_module
@@ -144,7 +151,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         self._last_response: ChatResponse | None = None
         self._api_key = Envelope.optional(api_key)
         self._base_url = base_url
-        self._api_key_header = api_key_header
+        self._api_key_header = header
 
         # Sync client created eagerly. Reveal only at the SDK ctor call.
         self._client: anthropic.Anthropic = anthropic_module.Anthropic(
@@ -266,10 +273,26 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         )
 
     def _http_client_kwargs(self, http_client_cls: Any) -> dict[str, Any]:
-        """Client kwargs that send the key in X-Api-Key, when configured to."""
+        """Client kwargs that send the key in X-Api-Key, when configured to.
+
+        Raises:
+            ValueError: x-api-key with no API key, configured or in the environment.
+        """
         if self._api_key_header == "authorization":
             return {}
-        return {"http_client": http_client_cls(auth=_send_key_as_x_api_key)}
+        # The key the SDK sends: the configured one, else the env var it reads
+        key = self._revealed_api_key() or os.environ.get("ANTHROPIC_API_KEY")
+        if not key:
+            raise ValueError(
+                "api_key_header x-api-key needs an API key (api_key or ANTHROPIC_API_KEY)"
+            )
+        # Redirects keep X-Api-Key across origins (only Authorization is dropped), and the
+        # Messages API never redirects: following none keeps the key on the configured host.
+        return {
+            "http_client": http_client_cls(
+                auth=_x_api_key_auth(key), follow_redirects=False
+            )
+        }
 
     def close(self) -> None:
         """Close sync client."""
@@ -346,23 +369,32 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
             request_kwargs["tools"] = self._convert_tools_with_cache(request.tools)
         if request.tool_choice:
             self._apply_tool_choice(request_kwargs, request.tool_choice)
+        self._apply_extra(request_kwargs, request)
+        return request_kwargs
 
+    def _apply_extra(
+        self, request_kwargs: dict[str, Any], request: ChatRequest
+    ) -> None:
+        """Add extra, reasoning and response_format to the request kwargs."""
         extra = dict(request.extra) if request.extra else {}
         effort = _resolve_reasoning_effort(request.reasoning_effort, extra)
         output_format = self._output_format(_take_extra_key(extra, "response_format"))
         for key in _SAMPLING_KEYS:
             _take_extra_key(extra, key)
-        output_config = dict(extra.pop("output_config", None) or {})
+        # Taken from both places so extra_body can't replace what is built below
+        thinking = _take_extra_key(extra, "thinking")
+        output_config = dict(_take_extra_key(extra, "output_config") or {})
 
         request_kwargs.update(
             {k: v for k, v in extra.items() if v is not None and k != "stream"}
         )
+        if thinking is not None:
+            request_kwargs["thinking"] = thinking
         _apply_reasoning(request_kwargs, output_config, effort)
         if output_format is not None:
             output_config["format"] = output_format
         if output_config:
             request_kwargs["output_config"] = output_config
-        return request_kwargs
 
     def _convert_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Convert messages to Anthropic format.
@@ -503,7 +535,9 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
 
         The schema goes through the SDK's transform_schema, which closes every
         object (additionalProperties: false) and moves the constraints the API
-        doesn't enforce into descriptions.
+        doesn't enforce into descriptions. The schema is always enforced: the
+        API has no non-strict mode, so ``strict`` is ignored, and ``name`` is not
+        sent.
 
         Raises:
             ValueError: For json_object, or json_schema without a schema.
@@ -664,6 +698,23 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
             "tool_use": FinishReason.TOOL_CALLS,
         }
         return mapping.get(stop_reason, stop_reason)
+
+
+def _parse_api_key_header(value: str) -> ApiKeyHeader:
+    """The api_key_header setting, in any case, as its lowercase name.
+
+    Raises:
+        ValueError: Neither authorization nor x-api-key.
+    """
+    header = value.lower()
+    if header == "x-api-key":
+        return "x-api-key"
+    if header == "authorization":
+        return "authorization"
+    raise ValueError(
+        "api_key_header must be 'authorization' or 'x-api-key' (any case), "
+        f"got {value!r}"
+    )
 
 
 def _take_extra_key(extra: dict[str, Any], key: str) -> Any:

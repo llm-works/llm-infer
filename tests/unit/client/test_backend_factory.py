@@ -425,3 +425,17 @@ class TestBackendFactoryVertexNative:
         )
         with pytest.raises(ValueError, match="invalid region"):
             factory.create_vertex_native("vertex_direct", cfg)
+
+
+def test_anthropic_thinking_budget_rejected(mock_lg: Logger) -> None:
+    """A config still setting the removed thinking_budget fails at load."""
+    from llm_infer.client.errors import ConfigError
+
+    factory = BackendFactory(mock_lg)
+    config = DotDict({"type": "anthropic", "api_key": "k", "thinking_budget": 8000})
+
+    with (
+        patch.dict("sys.modules", {"anthropic": MagicMock()}),
+        pytest.raises(ConfigError, match="reasoning_effort"),
+    ):
+        factory.create("claude", config)

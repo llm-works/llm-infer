@@ -161,10 +161,11 @@ async with factory.anthropic(default_model="claude-opus-5-5") as client:
 
 The Anthropic API (version `2026-10-21`, which `anthropic` 2.x sends) has no sampling settings:
 the backend does not send `temperature`, `top_p` or `top_k`, including on a fallback from another
-backend. `response_format` supports `json_schema` (sent as the API's structured output, the schema
-closed with `additionalProperties: false`); `json_object` has no Anthropic equivalent and raises
-`ValueError`. The SDK sends the key as `Authorization: Bearer`; for a gateway at `base_url` that
-reads only `X-Api-Key`, set `api_key_header: x-api-key` in the backend config.
+backend. `response_format` supports `json_schema`, sent as the API's structured output: the schema
+is closed with `additionalProperties: false` and always enforced (the API has no non-strict mode,
+so `strict` is ignored, and `name` is not sent). `json_object` has no Anthropic equivalent and
+raises `ValueError`. The SDK sends the key as `Authorization: Bearer`; for a gateway at
+`base_url` that reads only `X-Api-Key`, set `api_key_header: x-api-key` in the backend config.
 
 ## llm-infer Extensions
 
@@ -736,8 +737,8 @@ client = factory.openai(
 
 # Anthropic
 client = factory.anthropic(
+    default_model="claude-opus-5-5",
     api_key="sk-ant-...",
-    model="claude-opus-5-5",
 )
 ```
 

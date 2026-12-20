@@ -12,6 +12,7 @@ from appinfra import Envelope
 from appinfra.dot_dict import DotDict
 from appinfra.log import Logger
 
+from ..errors import ConfigError
 from ..types import LLMCallbacks
 from .auth import AuthProvider, auth_from_config
 from .base import Backend
@@ -224,9 +225,18 @@ class BackendFactory:
         default_model: str | None,
         config: DotDict,
     ) -> Backend:
-        """Create Anthropic backend."""
+        """Create Anthropic backend.
+
+        Raises:
+            ConfigError: The config sets the removed ``thinking_budget``.
+        """
         from .providers.anthropic import AnthropicBackend
 
+        if "thinking_budget" in config:
+            raise ConfigError(
+                f"backend {name!r}: thinking_budget was removed; send "
+                "reasoning_effort on the request instead"
+            )
         kwargs: dict[str, Any] = {
             "lg": self._lg,
             "name": name,

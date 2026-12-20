@@ -229,29 +229,104 @@ def test_api_key_header_default_uses_sdk_client(
     assert "http_client" not in mock_anthropic.Anthropic.call_args[1]
 
 
+def _moved_headers(auth: Any, authorization: str) -> dict[str, str]:
+    """The credential headers a request with this Authorization leaves auth with."""
+    httpx2 = pytest.importorskip("httpx2")
+    request = httpx2.Request(
+        "POST",
+        "https://gateway.example/v1/messages",
+        headers={"Authorization": authorization},
+    )
+    result = auth(request)
+    return {
+        k: v for k, v in result.headers.items() if k in ("authorization", "x-api-key")
+    }
+
+
 def test_api_key_header_x_api_key_installs_auth_hook(
     mock_anthropic: Any, mock_lg: Logger
 ) -> None:
-    """x-api-key gives both clients an HTTP client that moves the key."""
+    """x-api-key gives both clients an HTTP client that moves the backend's key."""
     with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-        from llm_infer.client.backends.providers.anthropic import (
-            AnthropicBackend,
-            _send_key_as_x_api_key,
-        )
+        from llm_infer.client.backends.providers.anthropic import AnthropicBackend
 
         backend = AnthropicBackend(
             lg=mock_lg, name="test", api_key="k", api_key_header="x-api-key"
         )
         backend._new_async_client()
 
-    mock_anthropic.DefaultHttpxClient.assert_called_once_with(
-        auth=_send_key_as_x_api_key
-    )
-    mock_anthropic.DefaultAsyncHttpxClient.assert_called_once_with(
-        auth=_send_key_as_x_api_key
-    )
+    for http_client_cls in (
+        mock_anthropic.DefaultHttpxClient,
+        mock_anthropic.DefaultAsyncHttpxClient,
+    ):
+        kwargs = http_client_cls.call_args[1]
+        assert kwargs["follow_redirects"] is False
+        assert _moved_headers(kwargs["auth"], "Bearer k") == {"x-api-key": "k"}
     assert "http_client" in mock_anthropic.Anthropic.call_args[1]
     assert "http_client" in mock_anthropic.AsyncAnthropic.call_args[1]
+
+
+def test_api_key_header_x_api_key_uses_env_key(
+    mock_anthropic: Any, mock_lg: Logger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without an api_key, the key the SDK reads from the environment is moved."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "env-key")
+    with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
+        from llm_infer.client.backends.providers.anthropic import AnthropicBackend
+
+        AnthropicBackend(lg=mock_lg, name="test", api_key_header="x-api-key")
+
+    auth = mock_anthropic.DefaultHttpxClient.call_args[1]["auth"]
+    assert _moved_headers(auth, "Bearer env-key") == {"x-api-key": "env-key"}
+
+
+def test_api_key_header_x_api_key_needs_a_key(
+    mock_anthropic: Any, mock_lg: Logger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """x-api-key with no API key from config or environment fails at construction."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
+        from llm_infer.client.backends.providers.anthropic import AnthropicBackend
+
+        with pytest.raises(ValueError, match="x-api-key"):
+            AnthropicBackend(lg=mock_lg, name="test", api_key_header="x-api-key")
+
+
+def test_api_key_header_x_api_key_does_not_follow_redirects(mock_lg: Logger) -> None:
+    """A redirect must not carry the moved key to another host: none is followed."""
+    pytest.importorskip("anthropic")
+    from llm_infer.client.backends.providers.anthropic import AnthropicBackend
+
+    backend = AnthropicBackend(
+        lg=mock_lg, name="test", api_key="k", api_key_header="x-api-key"
+    )
+    async_client = backend._new_async_client()
+
+    assert backend._client._client.follow_redirects is False
+    assert async_client._client.follow_redirects is False
+    backend.close()
+    asyncio.run(async_client.close())
+
+
+@pytest.mark.parametrize(
+    ("header", "hooked"),
+    [("X-Api-Key", True), ("x-api-key", True), ("Authorization", False)],
+)
+def test_api_key_header_any_case(
+    mock_anthropic: Any, mock_lg: Logger, header: str, hooked: bool
+) -> None:
+    """The header name is accepted in any case, as HTTP treats it."""
+    with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
+        from llm_infer.client.backends.providers.anthropic import AnthropicBackend
+
+        AnthropicBackend(
+            lg=mock_lg,
+            name="test",
+            api_key="k",
+            api_key_header=header,  # type: ignore[arg-type]
+        )
+
+    assert ("http_client" in mock_anthropic.Anthropic.call_args[1]) is hooked
 
 
 def test_api_key_header_rejects_unknown(mock_anthropic: Any, mock_lg: Logger) -> None:
@@ -263,39 +338,25 @@ def test_api_key_header_rejects_unknown(mock_anthropic: Any, mock_lg: Logger) ->
                 lg=mock_lg,
                 name="test",
                 api_key="k",
-                api_key_header="X-Api-Key",  # type: ignore[arg-type]
+                api_key_header="bearer",  # type: ignore[arg-type]
             )
 
 
 @pytest.mark.parametrize(
-    ("headers", "expected"),
+    ("authorization", "expected"),
     [
-        (
-            {"Authorization": "Bearer sk-1"},
-            {"x-api-key": "sk-1"},
-        ),
-        (
-            {"Authorization": "Basic abc"},
-            {"authorization": "Basic abc"},
-        ),
+        ("Bearer sk-1", {"x-api-key": "sk-1"}),
+        ("Bearer other-token", {"authorization": "Bearer other-token"}),
+        ("Basic abc", {"authorization": "Basic abc"}),
     ],
 )
-def test_send_key_as_x_api_key(
-    headers: dict[str, str], expected: dict[str, str]
+def test_x_api_key_auth_moves_only_its_key(
+    authorization: str, expected: dict[str, str]
 ) -> None:
-    """The bearer key moves to X-Api-Key; any other Authorization stays."""
-    httpx2 = pytest.importorskip("httpx2")
-    from llm_infer.client.backends.providers.anthropic import _send_key_as_x_api_key
+    """Only Bearer <the backend's key> moves to X-Api-Key; any other credential stays."""
+    from llm_infer.client.backends.providers.anthropic import _x_api_key_auth
 
-    request = httpx2.Request(
-        "POST", "https://gateway.example/v1/messages", headers=headers
-    )
-    result = _send_key_as_x_api_key(request)
-
-    sent = {
-        k: v for k, v in result.headers.items() if k in ("authorization", "x-api-key")
-    }
-    assert sent == expected
+    assert _moved_headers(_x_api_key_auth("sk-1"), authorization) == expected
 
 
 @pytest.mark.parametrize(
@@ -369,6 +430,55 @@ def test_chat_extra_body_left_unchanged(mock_anthropic: Any, mock_lg: Logger) ->
     backend.chat(request)
 
     assert extra == before
+
+
+def test_chat_output_config_in_extra_body_merges(
+    mock_anthropic: Any, mock_lg: Logger
+) -> None:
+    """An output_config in extra_body joins the computed effort and format."""
+    backend = _make_backend(mock_anthropic, mock_lg)
+    mock_anthropic.transform_schema = lambda s: s
+    backend._client.messages.create.return_value = _mock_response()
+    extra = {"response_format": _JSON_FORMAT, "extra_body": {"output_config": {"x": 1}}}
+    request = ChatRequest(
+        messages=[{"role": "user", "content": "hi"}],
+        reasoning_effort="high",
+        extra=extra,
+    )
+    backend.chat(request)
+
+    call_kwargs = backend._client.messages.create.call_args[1]
+    assert call_kwargs["output_config"] == {
+        "x": 1,
+        "effort": "high",
+        "format": {"type": "json_schema", "schema": {"type": "object"}},
+    }
+    assert "extra_body" not in call_kwargs
+
+
+@pytest.mark.parametrize(
+    ("level", "sent"),
+    [
+        ("high", {"type": "adaptive", "display": "summarized"}),
+        (None, {"type": "custom"}),
+    ],
+)
+def test_chat_thinking_in_extra_body_same_rule(
+    mock_anthropic: Any, mock_lg: Logger, level: str | None, sent: dict[str, Any]
+) -> None:
+    """A level wins over the caller's thinking; without one, the caller's is sent."""
+    backend = _make_backend(mock_anthropic, mock_lg)
+    backend._client.messages.create.return_value = _mock_response()
+    request = ChatRequest(
+        messages=[{"role": "user", "content": "hi"}],
+        reasoning_effort=level,  # type: ignore[arg-type]
+        extra={"extra_body": {"thinking": {"type": "custom"}}},
+    )
+    backend.chat(request)
+
+    call_kwargs = backend._client.messages.create.call_args[1]
+    assert call_kwargs["thinking"] == sent
+    assert "extra_body" not in call_kwargs
 
 
 def test_chat_adapter_param_ignored(mock_anthropic: Any, mock_lg: Logger) -> None:
@@ -529,6 +639,28 @@ def test_chat_stream_yields_text(mock_anthropic: Any, mock_lg: Logger) -> None:
     assert tokens == ["hello ", "world"]
     assert backend.last_response is not None
     assert backend.last_response.content == "hello world"
+
+
+def test_chat_stream_structured_output(mock_anthropic: Any, mock_lg: Logger) -> None:
+    """Streaming sends output_config.format and returns the JSON text as content."""
+    backend = _make_backend(mock_anthropic, mock_lg)
+    mock_anthropic.transform_schema = lambda s: s
+    events = [_delta_event('{"name": '), _delta_event('"Al"}')]
+    final = _mock_response(stop_reason="end_turn")
+    backend._client.messages.stream.return_value = _FakeSyncStream(events, final)
+
+    request = ChatRequest(
+        messages=[{"role": "user", "content": "hi"}],
+        extra={"response_format": _JSON_FORMAT},
+    )
+    list(backend.chat_stream(request))
+
+    stream_kwargs = backend._client.messages.stream.call_args[1]
+    assert stream_kwargs["output_config"]["format"]["type"] == "json_schema"
+    assert "tool_choice" not in stream_kwargs
+    assert backend.last_response is not None
+    assert backend.last_response.content == '{"name": "Al"}'
+    assert backend.last_response.finish_reason == FinishReason.STOP
 
 
 # ---------------------------------------------------------------------------
