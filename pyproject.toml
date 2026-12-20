@@ -28,7 +28,7 @@ dependencies = [
 [project.optional-dependencies]
 # Anthropic: native Claude API backend
 anthropic = [
-    "anthropic>=0.47.0,<1.0.0",
+    "anthropic>=2.23.0,<3.0.0",
 ]
 # SAIA: llm-saia verb vocabulary adapter
 saia = [

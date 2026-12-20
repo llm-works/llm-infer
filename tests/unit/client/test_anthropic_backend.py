@@ -269,7 +269,7 @@ class TestAnthropicBackendMocked:
 
             assert kwargs["model"] == "claude-3-opus"
             assert kwargs["max_tokens"] == 1000
-            assert kwargs["temperature"] == 0.7
+            assert "temperature" not in kwargs  # the API rejects it
             # System prompt converted to content blocks with cache_control
             assert kwargs["system"] == [
                 {
@@ -387,185 +387,111 @@ class TestAnthropicStructuredOutput:
         mock_module.APIStatusError = type("APIStatusError", (Exception,), {})
         return mock_module
 
-    def test_convert_response_format_none(self, mock_anthropic: Any) -> None:
-        """Test None response_format returns None."""
+    @staticmethod
+    def _backend(mock_anthropic: Any) -> Any:
+        """A backend with only what _prepare_request needs."""
+        from llm_infer.client.backends.providers.anthropic import AnthropicBackend
+
+        backend = AnthropicBackend.__new__(AnthropicBackend)
+        backend._anthropic = mock_anthropic
+        backend._default_model = "default-model"
+        backend._max_tokens = 4096
+        mock_anthropic.transform_schema = lambda s: {**s, "transformed": True}
+        return backend
+
+    @staticmethod
+    def _prepare(backend: Any, extra: dict[str, Any], **fields: Any) -> dict[str, Any]:
+        """Prepare a one-message request with the given extra."""
+        request = ChatRequest(
+            messages=[{"role": "user", "content": "Hello"}], extra=extra, **fields
+        )
+        return dict(backend._prepare_request(request))
+
+    @pytest.mark.parametrize("response_format", [None, {"type": "text"}])
+    def test_no_structured_output(
+        self, mock_anthropic: Any, response_format: dict[str, Any] | None
+    ) -> None:
+        """No response_format, or text, sends no output format."""
         with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-            from llm_infer.client.backends.providers.anthropic import AnthropicBackend
+            backend = self._backend(mock_anthropic)
+            kwargs = self._prepare(backend, {"response_format": response_format})
 
-            backend = AnthropicBackend.__new__(AnthropicBackend)
-            backend._anthropic = mock_anthropic
+            assert "output_config" not in kwargs
+            assert "response_format" not in kwargs
 
-            result = backend._convert_response_format_to_tool(None)
-            assert result is None
-
-    def test_convert_response_format_text(self, mock_anthropic: Any) -> None:
-        """Test text type response_format returns None."""
+    def test_json_schema_becomes_output_format(self, mock_anthropic: Any) -> None:
+        """json_schema is sent as output_config.format, through transform_schema."""
         with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-            from llm_infer.client.backends.providers.anthropic import AnthropicBackend
-
-            backend = AnthropicBackend.__new__(AnthropicBackend)
-            backend._anthropic = mock_anthropic
-
-            result = backend._convert_response_format_to_tool({"type": "text"})
-            assert result is None
-
-    def test_convert_response_format_json_object(self, mock_anthropic: Any) -> None:
-        """Test json_object type creates basic schema tool."""
-        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-            from llm_infer.client.backends.providers.anthropic import AnthropicBackend
-
-            backend = AnthropicBackend.__new__(AnthropicBackend)
-            backend._anthropic = mock_anthropic
-
-            result = backend._convert_response_format_to_tool({"type": "json_object"})
-
-            assert result is not None
-            assert result["name"] == "__structured_output__"
-            assert result["input_schema"] == {"type": "object"}
-
-    def test_convert_response_format_json_schema(self, mock_anthropic: Any) -> None:
-        """Test json_schema type creates tool with full schema."""
-        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-            from llm_infer.client.backends.providers.anthropic import AnthropicBackend
-
-            backend = AnthropicBackend.__new__(AnthropicBackend)
-            backend._anthropic = mock_anthropic
-
-            schema = {
-                "type": "object",
-                "properties": {"name": {"type": "string"}},
-                "required": ["name"],
-            }
+            backend = self._backend(mock_anthropic)
+            schema = {"type": "object", "properties": {"name": {"type": "string"}}}
             response_format = {
                 "type": "json_schema",
                 "json_schema": {"name": "person", "schema": schema},
             }
+            kwargs = self._prepare(backend, {"response_format": response_format})
 
-            result = backend._convert_response_format_to_tool(response_format)
-
-            assert result is not None
-            assert result["name"] == "__structured_output__"
-            assert result["input_schema"] == schema
-
-    def test_prepare_request_with_response_format(self, mock_anthropic: Any) -> None:
-        """Test response_format adds tool and tool_choice to request."""
-        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-            from llm_infer.client.backends.providers.anthropic import AnthropicBackend
-
-            backend = AnthropicBackend.__new__(AnthropicBackend)
-            backend._anthropic = mock_anthropic
-            backend._default_model = "default-model"
-            backend._max_tokens = 4096
-
-            request = ChatRequest(
-                messages=[{"role": "user", "content": "Hello"}],
-                model="claude-3",
-                temperature=1.0,
-                max_tokens=100,
-                extra={"response_format": {"type": "json_object"}},
-            )
-            kwargs = backend._prepare_request(request)
-
-            assert "tools" in kwargs
-            assert len(kwargs["tools"]) == 1
-            assert kwargs["tools"][0]["name"] == "__structured_output__"
-
-            assert kwargs["tool_choice"] == {
-                "type": "tool",
-                "name": "__structured_output__",
-            }
-
-            assert kwargs["_structured_output_tool"] == "__structured_output__"
-
-    def test_prepare_request_strips_response_format(self, mock_anthropic: Any) -> None:
-        """Test response_format is not passed to API."""
-        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-            from llm_infer.client.backends.providers.anthropic import AnthropicBackend
-
-            backend = AnthropicBackend.__new__(AnthropicBackend)
-            backend._anthropic = mock_anthropic
-            backend._default_model = "default-model"
-            backend._max_tokens = 4096
-
-            request = ChatRequest(
-                messages=[{"role": "user", "content": "Hello"}],
-                model="claude-3",
-                temperature=1.0,
-                max_tokens=100,
-                extra={"response_format": {"type": "json_object"}},
-            )
-            kwargs = backend._prepare_request(request)
-
-            assert "response_format" not in kwargs
-
-    def test_prepare_request_merges_with_existing_tools(
-        self, mock_anthropic: Any
-    ) -> None:
-        """Test response_format tool is merged with user-provided tools."""
-        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-            from llm_infer.client.backends.providers.anthropic import AnthropicBackend
-
-            backend = AnthropicBackend.__new__(AnthropicBackend)
-            backend._anthropic = mock_anthropic
-            backend._default_model = "default-model"
-            backend._max_tokens = 4096
-
-            user_tools = [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "get_weather",
-                        "description": "Get weather",
-                        "parameters": {"type": "object"},
-                    },
+            assert kwargs["output_config"] == {
+                "format": {
+                    "type": "json_schema",
+                    "schema": {**schema, "transformed": True},
                 }
-            ]
+            }
+            assert "response_format" not in kwargs
+            assert "tool_choice" not in kwargs
+            assert "tools" not in kwargs
 
-            request = ChatRequest(
-                messages=[{"role": "user", "content": "Hello"}],
-                model="claude-3",
-                temperature=1.0,
-                max_tokens=100,
-                tools=user_tools,
-                extra={"response_format": {"type": "json_object"}},
-            )
-            kwargs = backend._prepare_request(request)
-
-            assert len(kwargs["tools"]) == 2
-            assert kwargs["tools"][0]["name"] == "get_weather"
-            assert kwargs["tools"][1]["name"] == "__structured_output__"
-
-    def test_parse_response_structured_output(self, mock_anthropic: Any) -> None:
-        """Test structured output tool args extracted as content."""
+    @pytest.mark.parametrize(
+        ("response_format", "match"),
+        [
+            ({"type": "json_object"}, "not supported by Anthropic"),
+            ({"type": "json_schema", "json_schema": {}}, "needs a schema"),
+        ],
+    )
+    def test_unsupported_response_format_raises(
+        self, mock_anthropic: Any, response_format: dict[str, Any], match: str
+    ) -> None:
+        """A format the API can't produce fails before the request."""
         with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-            from llm_infer.client.backends.providers.anthropic import AnthropicBackend
+            backend = self._backend(mock_anthropic)
+            with pytest.raises(ValueError, match=match):
+                self._prepare(backend, {"response_format": response_format})
 
-            backend = AnthropicBackend.__new__(AnthropicBackend)
-            backend._anthropic = mock_anthropic
-            backend._name = "test"
+    def test_top_level_response_format_wins(self, mock_anthropic: Any) -> None:
+        """A top-level response_format wins over one in extra_body."""
+        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
+            backend = self._backend(mock_anthropic)
+            top = {"type": "json_schema", "json_schema": {"schema": {"type": "string"}}}
+            nested = {"type": "json_object"}
+            extra = {"response_format": top, "extra_body": {"response_format": nested}}
+            kwargs = self._prepare(backend, extra)
 
-            mock_block = MagicMock()
-            mock_block.type = "tool_use"
-            mock_block.name = "__structured_output__"
-            mock_block.input = {"name": "Alice", "age": 30}
+            assert kwargs["output_config"]["format"]["schema"]["type"] == "string"
+            assert "extra_body" not in kwargs
 
-            mock_response = MagicMock()
-            mock_response.content = [mock_block]
-            mock_response.stop_reason = "tool_use"
-            mock_response.model = "claude-3"
-            mock_response.usage = None
-
-            result = backend._parse_response(
-                mock_response,
-                "claude-3",
-                structured_output_tool="__structured_output__",
+    def test_output_format_keeps_tools_and_effort(self, mock_anthropic: Any) -> None:
+        """Structured output leaves tools alone and sits next to effort."""
+        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
+            backend = self._backend(mock_anthropic)
+            tools = [{"type": "function", "function": {"name": "get_weather"}}]
+            response_format = {
+                "type": "json_schema",
+                "json_schema": {"schema": {"type": "object"}},
+            }
+            kwargs = self._prepare(
+                backend,
+                {"response_format": response_format, "output_config": {"x": 1}},
+                tools=tools,
+                reasoning_effort="high",
             )
 
-            assert result.content == '{"name": "Alice", "age": 30}'
-            assert result.tool_calls is None
+            assert [t["name"] for t in kwargs["tools"]] == ["get_weather"]
+            assert "tool_choice" not in kwargs
+            assert kwargs["output_config"]["effort"] == "high"
+            assert kwargs["output_config"]["format"]["type"] == "json_schema"
+            assert kwargs["output_config"]["x"] == 1
 
-    def test_structured_output_finish_reason(self, mock_anthropic: Any) -> None:
-        """Test structured output returns STOP not TOOL_CALLS."""
+    def test_parse_response_json_text_is_content(self, mock_anthropic: Any) -> None:
+        """Structured output arrives as a text block and is returned as content."""
         with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
             from llm_infer.client.backends.providers.anthropic import AnthropicBackend
             from llm_infer.schemas.openai import FinishReason
@@ -575,23 +501,20 @@ class TestAnthropicStructuredOutput:
             backend._name = "test"
 
             mock_block = MagicMock()
-            mock_block.type = "tool_use"
-            mock_block.name = "__structured_output__"
-            mock_block.input = {"result": "test"}
+            mock_block.type = "text"
+            mock_block.text = '{"name": "Alice"}'
 
             mock_response = MagicMock()
             mock_response.content = [mock_block]
-            mock_response.stop_reason = "tool_use"
+            mock_response.stop_reason = "end_turn"
             mock_response.model = "claude-3"
             mock_response.usage = None
 
-            result = backend._parse_response(
-                mock_response,
-                "claude-3",
-                structured_output_tool="__structured_output__",
-            )
+            result = backend._parse_response(mock_response, "claude-3")
 
+            assert result.content == '{"name": "Alice"}'
             assert result.finish_reason == FinishReason.STOP
+            assert result.tool_calls is None
 
     def test_parse_response_regular_tool_call_unaffected(
         self, mock_anthropic: Any
@@ -616,44 +539,12 @@ class TestAnthropicStructuredOutput:
             mock_response.model = "claude-3"
             mock_response.usage = None
 
-            result = backend._parse_response(mock_response, "claude-3", None)
+            result = backend._parse_response(mock_response, "claude-3")
 
             assert result.tool_calls is not None
             assert len(result.tool_calls) == 1
             assert result.tool_calls[0].function.name == "get_weather"
             assert result.content == ""
-
-    def test_prepare_request_extracts_response_format_from_extra(
-        self, mock_anthropic: Any
-    ) -> None:
-        """Test response_format in extra is extracted and handled."""
-        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-            from llm_infer.client.backends.providers.anthropic import AnthropicBackend
-
-            backend = AnthropicBackend.__new__(AnthropicBackend)
-            backend._anthropic = mock_anthropic
-            backend._default_model = "default-model"
-            backend._max_tokens = 4096
-
-            request = ChatRequest(
-                messages=[{"role": "user", "content": "Hello"}],
-                model="claude-3",
-                temperature=1.0,
-                max_tokens=100,
-                extra={"response_format": {"type": "json_object"}},
-            )
-            kwargs = backend._prepare_request(request)
-
-            assert "tools" in kwargs
-            assert len(kwargs["tools"]) == 1
-            assert kwargs["tools"][0]["name"] == "__structured_output__"
-
-            assert kwargs["tool_choice"] == {
-                "type": "tool",
-                "name": "__structured_output__",
-            }
-
-            assert "response_format" not in kwargs
 
 
 class TestAnthropicBackendConcurrentClose:

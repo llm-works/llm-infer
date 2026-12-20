@@ -47,4 +47,4 @@ backends:
   #   type: anthropic
   #   api_key: ${ANTHROPIC_API_KEY}
   #   models:
-  #     - claude-sonnet-4-20250514
+  #     - claude-opus-5-5

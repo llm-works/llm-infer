@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI: `query --no-stream` sends the same chat-completions request as streaming, so `--system`,
   `--effort` and the model's chat template apply, and `--repetition-penalty` is sent as
   `frequency_penalty`.
+- **Breaking:** Anthropic backend needs `anthropic>=2.23,<3`: the key is sent as `Authorization:
+  Bearer` (a gateway reading only `X-Api-Key` needs `api_key_header: x-api-key`), sampling keys
+  are not sent, `reasoning_effort` is adaptive thinking (no `thinking_budget`), `response_format`
+  is structured output (`json_object` raises), and `Factory.anthropic()` requires `default_model`.
 
 ### Added
 
@@ -36,6 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Client: one client or router used for async calls from several threads, each with its own
   event loop, no longer fails with `RuntimeError: Event loop is closed`; each loop gets its own
   connection pool.
+- Anthropic backend: `extra_body` fields reach the API and the caller's `extra_body` is no longer
+  changed; fields the backend handles itself are taken out (sampling keys, `stream`) or mapped
+  (`reasoning_effort`, `response_format`, `thinking`, `output_config`).
 
 ## [0.9.0] - 2026-11-11
 

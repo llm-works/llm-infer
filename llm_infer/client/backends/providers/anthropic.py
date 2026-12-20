@@ -10,7 +10,9 @@ models. It requires the anthropic package to be installed:
 
 Key differences from OpenAI-compatible backends:
 - System messages are passed as a separate parameter, not in messages
-- Reasoning uses extended_thinking with budget_tokens (80% of max_tokens)
+- Reasoning uses adaptive thinking, its level the API's effort
+- response_format becomes the API's structured output (output_config.format)
+- temperature, top_p and top_k are not sent: the API rejects them
 - Tool calling uses Anthropic's native format
 """
 
@@ -18,9 +20,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Generator, Iterator
+import os
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Callable,
+    Generator,
+    Iterator,
+)
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from appinfra import Envelope
 from appinfra.log import Logger
@@ -46,11 +55,30 @@ from ..provider import Provider
 
 if TYPE_CHECKING:
     import anthropic
+    import httpx2
+
+ApiKeyHeader = Literal["authorization", "x-api-key"]
+
+# API version 2026-10-21 rejects these on every model, even at their defaults
+_SAMPLING_KEYS = ("temperature", "top_p", "top_k")
 
 
 async def _close_async(client: anthropic.AsyncAnthropic) -> None:
     """Close an async client of one event loop."""
     await client.close()
+
+
+def _x_api_key_auth(key: str) -> Callable[[httpx2.Request], httpx2.Request]:
+    """An httpx2 auth that moves ``Bearer <key>``, and no other credential, to X-Api-Key."""
+    bearer = f"Bearer {key}"
+
+    def auth(request: httpx2.Request) -> httpx2.Request:
+        if request.headers.get("Authorization") == bearer:
+            del request.headers["Authorization"]
+            request.headers["X-Api-Key"] = key
+        return request
+
+    return auth
 
 
 class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
@@ -76,8 +104,8 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         - System messages should be passed via the `system` parameter,
           not in the messages list.
         - adapter is not supported (Anthropic-specific feature).
-        - reasoning_effort other than "none" uses extended_thinking
-          (budget_tokens = 80% of max_tokens; the level is not used).
+        - reasoning_effort "none" turns thinking off; any other level turns on
+          adaptive thinking at that effort ("minimal" runs as "low").
     """
 
     def __init__(
@@ -89,7 +117,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         api_key: str | Envelope | None = None,
         base_url: str | None = None,
         max_tokens: int = 4096,
-        thinking_budget: float = 0.8,
+        api_key_header: str = "authorization",
     ) -> None:
         """Initialize the backend.
 
@@ -104,16 +132,11 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
                 lets the SDK fall back to the ``ANTHROPIC_API_KEY`` env var.
             base_url: Base URL override (for proxies).
             max_tokens: Default max tokens for responses.
-            thinking_budget: Fraction of max_tokens for thinking (0.0-1.0, default 0.8).
-
-        Raises:
-            ValueError: If thinking_budget is not in (0, 1].
+            api_key_header: Header the key is sent in, any case: ``authorization``
+                (``Bearer``, the SDK's) or ``x-api-key``, for a gateway at
+                ``base_url`` that reads only that one.
         """
-        if not (0 < thinking_budget <= 1):
-            raise ValueError(
-                f"thinking_budget must be in (0, 1], got {thinking_budget}"
-            )
-        self._thinking_budget = thinking_budget
+        header = _parse_api_key_header(api_key_header)
         super().__init__(lg, name, ctx, default_model)
         try:
             import anthropic as anthropic_module
@@ -128,12 +151,13 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         self._last_response: ChatResponse | None = None
         self._api_key = Envelope.optional(api_key)
         self._base_url = base_url
+        self._api_key_header = header
 
         # Sync client created eagerly. Reveal only at the SDK ctor call.
         self._client: anthropic.Anthropic = anthropic_module.Anthropic(
-            api_key=self._revealed_api_key(),
             base_url=base_url,
             timeout=self._ctx.request_timeout,
+            **self._client_kwargs(anthropic_module.DefaultHttpxClient),
         )
         self._async_clients = LoopClients(lg, self._new_async_client, _close_async)
         self._init_async_tracking()
@@ -155,12 +179,9 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
     def chat(self, request: ChatRequest) -> ChatResponse:
         """Send a non-streaming chat completion request (sync)."""
         request_kwargs = self._prepare_request(request)
-        structured_output_tool = request_kwargs.pop("_structured_output_tool", None)
         with self._handle_errors():
             response = self._client.messages.create(**request_kwargs)
-        result = self._parse_response(
-            response, request.model or self.default_model, structured_output_tool
-        )
+        result = self._parse_response(response, request.model or self.default_model)
         self._last_response = result
         return result
 
@@ -168,9 +189,8 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         self, request: ChatRequest, holder: ResponseHolder | None = None
     ) -> Iterator[str]:
         """Send a streaming chat completion request (sync)."""
-        request_kwargs = self._prepare_request(request, stream=True)
-        structured_output_tool = request_kwargs.pop("_structured_output_tool", None)
-        state = _StreamState(structured_output_tool)
+        request_kwargs = self._prepare_request(request)
+        state = _StreamState()
         with (
             self._handle_errors(),
             self._client.messages.stream(**request_kwargs) as stream,
@@ -192,15 +212,12 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
     async def chat_async(self, request: ChatRequest) -> ChatResponse:
         """Send a non-streaming chat completion request (async)."""
         request_kwargs = self._prepare_request(request)
-        structured_output_tool = request_kwargs.pop("_structured_output_tool", None)
         self._acquire_async_request()
         try:
             client = self._get_async_client()
             async with self._handle_errors_async():
                 response = await client.messages.create(**request_kwargs)
-            result = self._parse_response(
-                response, request.model or self.default_model, structured_output_tool
-            )
+            result = self._parse_response(response, request.model or self.default_model)
             self._last_response = result
             return result
         finally:
@@ -210,9 +227,8 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         self, request: ChatRequest, holder: ResponseHolder | None = None
     ) -> AsyncIterator[str]:
         """Send a streaming chat completion request (async)."""
-        request_kwargs = self._prepare_request(request, stream=True)
-        structured_output_tool = request_kwargs.pop("_structured_output_tool", None)
-        state = _StreamState(structured_output_tool)
+        request_kwargs = self._prepare_request(request)
+        state = _StreamState()
         self._acquire_async_request()
         try:
             client = self._get_async_client()
@@ -249,10 +265,32 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
     def _new_async_client(self) -> anthropic.AsyncAnthropic:
         """Build an async client. Reveal only at the SDK ctor call."""
         return self._anthropic.AsyncAnthropic(
-            api_key=self._revealed_api_key(),
             base_url=self._base_url,
             timeout=self._ctx.request_timeout,
+            **self._client_kwargs(self._anthropic.DefaultAsyncHttpxClient),
         )
+
+    def _client_kwargs(self, http_client_cls: Any) -> dict[str, Any]:
+        """SDK client kwargs for the key: sent in X-Api-Key, when configured to.
+
+        Raises:
+            ValueError: x-api-key with no API key, configured or in the environment.
+        """
+        if self._api_key_header == "authorization":
+            return {"api_key": self._revealed_api_key()}
+        # One trimmed key for both the SDK and the hook, so the header the SDK builds is
+        # exactly the "Bearer <key>" the hook moves
+        key = (
+            self._revealed_api_key() or os.environ.get("ANTHROPIC_API_KEY") or ""
+        ).strip()
+        if not key:
+            raise ValueError(
+                "api_key_header x-api-key needs an API key (api_key or ANTHROPIC_API_KEY)"
+            )
+        # Redirects keep X-Api-Key across origins (only Authorization is dropped), and the
+        # Messages API never redirects: following none keeps the key on the configured host.
+        http_client = http_client_cls(auth=_x_api_key_auth(key), follow_redirects=False)
+        return {"api_key": key, "http_client": http_client}
 
     def close(self) -> None:
         """Close sync client."""
@@ -310,38 +348,50 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
     # Request preparation
     # =========================================================================
 
-    def _prepare_request(
-        self, request: ChatRequest, stream: bool = False
-    ) -> dict[str, Any]:
-        """Prepare request kwargs for Anthropic API."""
-        converted_messages = self._convert_messages(request.messages)
+    def _prepare_request(self, request: ChatRequest) -> dict[str, Any]:
+        """Prepare request kwargs for Anthropic API.
+
+        ChatRequest.temperature is not sent, nor are sampling keys in extra.
+
+        Raises:
+            ValueError: If response_format asks for what the API can't produce.
+        """
         request_kwargs: dict[str, Any] = {
             "model": request.model or self.default_model,
-            "messages": converted_messages,
+            "messages": self._convert_messages(request.messages),
             "max_tokens": request.max_tokens or self._max_tokens,
-            "temperature": request.temperature,
         }
-
         if request.system:
             request_kwargs["system"] = self._make_cached_system(request.system)
         if request.tools:
             request_kwargs["tools"] = self._convert_tools_with_cache(request.tools)
         if request.tool_choice:
             self._apply_tool_choice(request_kwargs, request.tool_choice)
+        self._apply_extra(request_kwargs, request)
+        return request_kwargs
 
+    def _apply_extra(
+        self, request_kwargs: dict[str, Any], request: ChatRequest
+    ) -> None:
+        """Add extra, reasoning and response_format to the request kwargs."""
         extra = dict(request.extra) if request.extra else {}
         effort = _resolve_reasoning_effort(request.reasoning_effort, extra)
-        self._apply_response_format(request_kwargs, extra)
+        output_format = self._output_format(_take_extra_key(extra, "response_format"))
+        # The method (chat or chat_stream) picks the response mode, not stream
+        for key in (*_SAMPLING_KEYS, "stream"):
+            _take_extra_key(extra, key)
+        # Taken from both places so extra_body can't replace what is built below
+        thinking = _take_extra_key(extra, "thinking")
+        output_config = dict(_take_extra_key(extra, "output_config") or {})
 
-        request_kwargs.update(
-            {k: v for k, v in extra.items() if v is not None and k != "stream"}
-        )
-
-        # Apply extended thinking after extra merge so max_tokens from extra is used
-        if effort not in (None, "none"):
-            self._apply_extended_thinking(request_kwargs)
-
-        return request_kwargs
+        request_kwargs.update({k: v for k, v in extra.items() if v is not None})
+        if thinking is not None:
+            request_kwargs["thinking"] = thinking
+        _apply_reasoning(request_kwargs, output_config, effort)
+        if output_format is not None:
+            output_config["format"] = output_format
+        if output_config:
+            request_kwargs["output_config"] = output_config
 
     def _convert_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Convert messages to Anthropic format.
@@ -475,121 +525,50 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
                 "name": tool_choice["function"].get("name", ""),
             }
 
-    def _apply_extended_thinking(self, request_kwargs: dict[str, Any]) -> None:
-        """Apply extended thinking configuration.
-
-        Any reasoning level but "none" turns on Anthropic's extended thinking.
-        Budget tokens are thinking_budget fraction of max_tokens.
-
-        Raises:
-            ValueError: If max_tokens is too small for thinking mode.
-        """
-        max_tokens = int(request_kwargs.get("max_tokens", self._max_tokens))
-        if max_tokens <= 1:
-            raise ValueError(f"reasoning requires max_tokens >= 2, got {max_tokens}")
-        budget_tokens = max(
-            1, min(int(max_tokens * self._thinking_budget), max_tokens - 1)
-        )
-        request_kwargs["thinking"] = {
-            "type": "enabled",
-            "budget_tokens": budget_tokens,
-        }
-
-    def _apply_response_format(
-        self, request_kwargs: dict[str, Any], kwargs: dict[str, Any]
-    ) -> None:
-        """Extract and apply response_format by converting to tool-based structured output.
-
-        Handles response_format passed directly or nested in extra_body.
-        Pops the relevant keys from kwargs to prevent them from being sent to the API.
-        """
-        response_format = kwargs.pop("response_format", None)
-        extra_body = kwargs.pop("extra_body", None)
-        if extra_body and "response_format" in extra_body:
-            response_format = extra_body.pop("response_format")
-            if extra_body:  # Re-add if other keys remain
-                kwargs["extra_body"] = extra_body
-
-        structured_tool = self._convert_response_format_to_tool(response_format)
-        if structured_tool:
-            existing_tools = request_kwargs.get("tools", [])
-            request_kwargs["tools"] = existing_tools + [structured_tool]
-            request_kwargs["tool_choice"] = {
-                "type": "tool",
-                "name": "__structured_output__",
-            }
-            request_kwargs["_structured_output_tool"] = "__structured_output__"
-
-    def _convert_response_format_to_tool(
+    def _output_format(
         self, response_format: dict[str, Any] | None
     ) -> dict[str, Any] | None:
-        """Convert response_format to an Anthropic tool definition.
+        """Map an OpenAI-style response_format to output_config.format.
 
-        Anthropic doesn't support response_format directly. Instead, we create a tool
-        that forces the model to produce structured output matching the schema.
+        The schema goes through the SDK's transform_schema, which closes every
+        object (additionalProperties: false) and moves the constraints the API
+        doesn't enforce into descriptions. The schema is always enforced: the
+        API has no non-strict mode, so ``strict`` is ignored, and ``name`` is not
+        sent.
 
-        Args:
-            response_format: OpenAI-style response_format dict with type and optionally
-                json_schema fields.
-
-        Returns:
-            Anthropic tool definition if structured output is requested, None otherwise.
+        Raises:
+            ValueError: For json_object, or json_schema without a schema.
         """
-        if response_format is None:
-            return None
-
-        format_type = response_format.get("type", "text")
+        format_type = (response_format or {}).get("type", "text")
         if format_type == "text":
             return None
-
-        # Extract schema from response_format
-        if format_type == "json_object":
-            # Basic JSON object without specific schema
-            schema = {"type": "object"}
-        elif format_type == "json_schema":
-            # Full schema provided
-            json_schema = response_format.get("json_schema", {})
-            schema = json_schema.get("schema", {"type": "object"})
-        else:
-            return None
-
+        if format_type != "json_schema":
+            raise ValueError(
+                f"response_format type {format_type!r} is not supported by "
+                "Anthropic; use json_schema with a schema"
+            )
+        schema = (response_format or {}).get("json_schema", {}).get("schema")
+        if not schema:
+            raise ValueError("response_format json_schema needs a schema")
         return {
-            "name": "__structured_output__",
-            "description": "Output structured data matching the required schema.",
-            "input_schema": schema,
+            "type": "json_schema",
+            "schema": self._anthropic.transform_schema(schema),
         }
 
     # =========================================================================
     # Response parsing
     # =========================================================================
 
-    def _parse_response(
-        self,
-        response: Any,
-        model: str | None,
-        structured_output_tool: str | None = None,
-    ) -> ChatResponse:
-        """Parse Anthropic response to ChatResponse.
-
-        Args:
-            response: Raw Anthropic API response.
-            model: Model name for the response.
-            structured_output_tool: If set, tool_use blocks with this name are treated
-                as structured output content rather than tool calls.
-        """
+    def _parse_response(self, response: Any, model: str | None) -> ChatResponse:
+        """Parse Anthropic response to ChatResponse."""
         content_parts: list[str] = []
         thinking_parts: list[str] = []
         tool_calls: list[ToolCall] = []
 
         for block in response.content:
-            self._parse_content_block(
-                block, content_parts, thinking_parts, tool_calls, structured_output_tool
-            )
+            self._parse_content_block(block, content_parts, thinking_parts, tool_calls)
 
-        # If structured output was used, finish_reason should be STOP not TOOL_CALLS
         finish_reason = self._map_stop_reason(response.stop_reason)
-        if structured_output_tool and finish_reason == FinishReason.TOOL_CALLS:
-            finish_reason = FinishReason.STOP
 
         raw = None
         if hasattr(response, "model_dump"):
@@ -612,35 +591,14 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         content_parts: list[str],
         thinking_parts: list[str],
         tool_calls: list[ToolCall],
-        structured_output_tool: str | None = None,
     ) -> None:
-        """Parse a content block from response.
-
-        Args:
-            block: Content block from Anthropic response.
-            content_parts: List to append text content to.
-            thinking_parts: List to append thinking content to.
-            tool_calls: List to append tool calls to.
-            structured_output_tool: If set and matches the tool_use block name,
-                extract the tool input as JSON content instead of a tool call.
-        """
+        """Append a response content block to the part it belongs to."""
         if block.type == "text":
             content_parts.append(block.text)
         elif block.type == "thinking":
             thinking_parts.append(block.thinking)
         elif block.type == "tool_use":
-            # Check if this is our structured output tool
-            if structured_output_tool and block.name == structured_output_tool:
-                # Extract tool input as JSON content.
-                # Anthropic SDK typically returns input as dict, but we handle str
-                # defensively for consistency with _create_tool_call.
-                content_parts.append(
-                    block.input
-                    if isinstance(block.input, str)
-                    else json.dumps(block.input)
-                )
-            else:
-                tool_calls.append(self._create_tool_call(block))
+            tool_calls.append(self._create_tool_call(block))
 
     def _create_tool_call(self, block: Any) -> ToolCall:
         """Create a ToolCall from an Anthropic tool_use block."""
@@ -713,19 +671,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         """Process a content_block_stop event."""
         block = getattr(event, "content_block", None)
         if block and getattr(block, "type", None) == "tool_use":
-            # Check if this is our structured output tool
-            if (
-                state.structured_output_tool
-                and block.name == state.structured_output_tool
-            ):
-                # Extract tool input as JSON content
-                state.content_parts.append(
-                    block.input
-                    if isinstance(block.input, str)
-                    else json.dumps(block.input)
-                )
-            else:
-                state.tool_calls.append(self._create_tool_call(block))
+            state.tool_calls.append(self._create_tool_call(block))
 
     def _finalize_stream_state(self, state: _StreamState, final_message: Any) -> None:
         """Finalize stream state with usage and finish reason."""
@@ -751,49 +697,86 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         return mapping.get(stop_reason, stop_reason)
 
 
-def _resolve_reasoning_effort(typed: str | None, extra: dict[str, Any]) -> Any:
-    """Return the request's level: typed if set, else extra's; remove it from extra.
+def _parse_api_key_header(value: str) -> ApiKeyHeader:
+    """The api_key_header setting, in any case, as its lowercase name.
 
-    The SDK has no reasoning_effort parameter, so the key is never sent on. A
-    top-level extra key wins over one in extra_body, as on OpenAI-compatible
-    backends.
+    Raises:
+        ValueError: Neither authorization nor x-api-key.
     """
-    effort = extra.pop("reasoning_effort", None)
+    header = value.lower()
+    if header == "x-api-key":
+        return "x-api-key"
+    if header == "authorization":
+        return "authorization"
+    raise ValueError(
+        "api_key_header must be 'authorization' or 'x-api-key' (any case), "
+        f"got {value!r}"
+    )
+
+
+def _take_extra_key(extra: dict[str, Any], key: str) -> Any:
+    """Remove key from extra and its extra_body; return its value, top level first.
+
+    The SDK gets neither copy. A top-level key wins over one in extra_body, as
+    on OpenAI-compatible backends; the caller's extra_body is never changed.
+    """
+    value = extra.pop(key, None)
     body = extra.get("extra_body")
-    if isinstance(body, dict) and "reasoning_effort" in body:
-        body = dict(body)  # the caller's dict stays as given
-        nested = body.pop("reasoning_effort")
-        extra["extra_body"] = body
-        if effort is None:
-            effort = nested
+    if isinstance(body, dict) and key in body:
+        body = dict(body)
+        nested = body.pop(key)
+        if body:
+            extra["extra_body"] = body
+        else:
+            del extra["extra_body"]
+        if value is None:
+            value = nested
+    return value
+
+
+def _resolve_reasoning_effort(typed: str | None, extra: dict[str, Any]) -> Any:
+    """Return the request's level: typed if set, else extra's; remove it from extra."""
+    effort = _take_extra_key(extra, "reasoning_effort")
     return typed if typed is not None else effort
+
+
+def _apply_reasoning(
+    request_kwargs: dict[str, Any], output_config: dict[str, Any], effort: Any
+) -> None:
+    """Set thinking and output_config.effort for a reasoning level.
+
+    "none" turns thinking off, which models that always think reject. Other
+    levels run adaptive thinking with a summary returned, so the response
+    carries reasoning; the API has no "minimal", so it runs as "low".
+    """
+    if effort is None:
+        return
+    if effort == "none":
+        request_kwargs["thinking"] = {"type": "disabled"}
+        return
+    request_kwargs["thinking"] = {"type": "adaptive", "display": "summarized"}
+    output_config["effort"] = "low" if effort == "minimal" else effort
 
 
 class _StreamState:
     """Accumulates state while processing stream events."""
 
-    def __init__(self, structured_output_tool: str | None = None) -> None:
+    def __init__(self) -> None:
         self.content_parts: list[str] = []
         self.thinking_parts: list[str] = []
         self.tool_calls: list[ToolCall] = []
         self.usage: ChatCompletionUsage | None = None
         self.finish_reason: FinishReason | str | None = None
-        self.structured_output_tool = structured_output_tool
         self.raw: dict[str, Any] | None = None
 
     def to_response(
         self, model: str | None, provider: str | None = None
     ) -> ChatResponse:
         """Convert accumulated state to ChatResponse."""
-        # If structured output was used, finish_reason should be STOP not TOOL_CALLS
-        finish_reason = self.finish_reason
-        if self.structured_output_tool and finish_reason == FinishReason.TOOL_CALLS:
-            finish_reason = FinishReason.STOP
-
         return ChatResponse(
             content="".join(self.content_parts),
             usage=self.usage,
-            finish_reason=finish_reason,
+            finish_reason=self.finish_reason,
             model=model,
             provider=provider,
             raw=self.raw,

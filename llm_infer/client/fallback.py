@@ -13,8 +13,8 @@ Keys and values accept the ``model@backend`` syntax to pin a fallback step
 to a specific backend when the same model is served by more than one:
 
     fallbacks = {
-        "gpt-4o": "claude-sonnet-4-20250514@anthropic",
-        "claude-sonnet-4-20250514@anthropic": "gemini-2.0-pro",
+        "gpt-4o": "claude-opus-5-5@anthropic",
+        "claude-opus-5-5@anthropic": "gemini-2.0-pro",
     }
 
 Bare model refs (no ``@``) are accepted without cross-backend probing.
@@ -28,9 +28,9 @@ Example:
 
     router = Factory(lg).from_config(config)
     fallbacks = {
-        "gpt-4o": "claude-sonnet-4-20250514",
-        "claude-sonnet-4-20250514": "gemini-2.0-pro",
-        "gemini-2.0-flash": "claude-haiku-4-5-20251001",
+        "gpt-4o": "claude-opus-5-5",
+        "claude-opus-5-5": "gemini-2.0-pro",
+        "gemini-2.0-flash": "claude-haiku-5-5",
     }
     client = FallbackClient(lg, router, fallbacks)
 
