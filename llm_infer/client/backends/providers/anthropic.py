@@ -155,10 +155,9 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
 
         # Sync client created eagerly. Reveal only at the SDK ctor call.
         self._client: anthropic.Anthropic = anthropic_module.Anthropic(
-            api_key=self._revealed_api_key(),
             base_url=base_url,
             timeout=self._ctx.request_timeout,
-            **self._http_client_kwargs(anthropic_module.DefaultHttpxClient),
+            **self._client_kwargs(anthropic_module.DefaultHttpxClient),
         )
         self._async_clients = LoopClients(lg, self._new_async_client, _close_async)
         self._init_async_tracking()
@@ -266,22 +265,21 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
     def _new_async_client(self) -> anthropic.AsyncAnthropic:
         """Build an async client. Reveal only at the SDK ctor call."""
         return self._anthropic.AsyncAnthropic(
-            api_key=self._revealed_api_key(),
             base_url=self._base_url,
             timeout=self._ctx.request_timeout,
-            **self._http_client_kwargs(self._anthropic.DefaultAsyncHttpxClient),
+            **self._client_kwargs(self._anthropic.DefaultAsyncHttpxClient),
         )
 
-    def _http_client_kwargs(self, http_client_cls: Any) -> dict[str, Any]:
-        """Client kwargs that send the key in X-Api-Key, when configured to.
+    def _client_kwargs(self, http_client_cls: Any) -> dict[str, Any]:
+        """SDK client kwargs for the key: sent in X-Api-Key, when configured to.
 
         Raises:
             ValueError: x-api-key with no API key, configured or in the environment.
         """
         if self._api_key_header == "authorization":
-            return {}
-        # The key the SDK sends: the configured one, else the env var it reads, with the
-        # whitespace at its ends trimmed, as the SDK trims the header before the hook runs
+            return {"api_key": self._revealed_api_key()}
+        # One trimmed key for both the SDK and the hook, so the header the SDK builds is
+        # exactly the "Bearer <key>" the hook moves
         key = (
             self._revealed_api_key() or os.environ.get("ANTHROPIC_API_KEY") or ""
         ).strip()
@@ -291,11 +289,8 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
             )
         # Redirects keep X-Api-Key across origins (only Authorization is dropped), and the
         # Messages API never redirects: following none keeps the key on the configured host.
-        return {
-            "http_client": http_client_cls(
-                auth=_x_api_key_auth(key), follow_redirects=False
-            )
-        }
+        http_client = http_client_cls(auth=_x_api_key_auth(key), follow_redirects=False)
+        return {"api_key": key, "http_client": http_client}
 
     def close(self) -> None:
         """Close sync client."""
@@ -382,15 +377,14 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         extra = dict(request.extra) if request.extra else {}
         effort = _resolve_reasoning_effort(request.reasoning_effort, extra)
         output_format = self._output_format(_take_extra_key(extra, "response_format"))
-        for key in _SAMPLING_KEYS:
+        # The method (chat or chat_stream) picks the response mode, not stream
+        for key in (*_SAMPLING_KEYS, "stream"):
             _take_extra_key(extra, key)
         # Taken from both places so extra_body can't replace what is built below
         thinking = _take_extra_key(extra, "thinking")
         output_config = dict(_take_extra_key(extra, "output_config") or {})
 
-        request_kwargs.update(
-            {k: v for k, v in extra.items() if v is not None and k != "stream"}
-        )
+        request_kwargs.update({k: v for k, v in extra.items() if v is not None})
         if thinking is not None:
             request_kwargs["thinking"] = thinking
         _apply_reasoning(request_kwargs, output_config, effort)

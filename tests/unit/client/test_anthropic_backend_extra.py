@@ -308,8 +308,21 @@ def test_api_key_header_x_api_key_does_not_follow_redirects(mock_lg: Logger) -> 
     asyncio.run(async_client.close())
 
 
-def test_api_key_header_x_api_key_sends_trimmed_key(mock_lg: Logger) -> None:
-    """A key ending in a line break still goes out in X-Api-Key, as the SDK trims it."""
+@pytest.mark.parametrize(
+    ("api_key", "env_key"),
+    [("sk-1\n", None), (" sk-1", None), ("\tsk-1 ", None), (None, " sk-1\n")],
+)
+def test_api_key_header_x_api_key_sends_trimmed_key(
+    mock_lg: Logger,
+    monkeypatch: pytest.MonkeyPatch,
+    api_key: str | None,
+    env_key: str | None,
+) -> None:
+    """A key with whitespace at its ends, configured or from the env, goes in X-Api-Key."""
+    if env_key is None:
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", env_key)
     pytest.importorskip("anthropic")
     httpx2 = pytest.importorskip("httpx2")
     from llm_infer.client.backends.providers.anthropic import AnthropicBackend
@@ -333,7 +346,7 @@ def test_api_key_header_x_api_key_sends_trimmed_key(mock_lg: Logger) -> None:
         lg=mock_lg,
         name="test",
         default_model="claude-opus-5-5",
-        api_key="sk-1\n",
+        api_key=api_key,
         api_key_header="x-api-key",
     )
     backend._client._client._transport = httpx2.MockTransport(handler)
@@ -453,6 +466,21 @@ def test_chat_extra_body_fields_reach_sdk(
     backend.chat(request)
 
     call_kwargs = backend._client.messages.create.call_args[1]
+    assert call_kwargs["extra_body"] == {"foo": 1}
+
+
+def test_chat_stream_key_not_forwarded(mock_anthropic: Any, mock_lg: Logger) -> None:
+    """stream, top-level or in extra_body, never overrides the method's response mode."""
+    backend = _make_backend(mock_anthropic, mock_lg)
+    backend._client.messages.create.return_value = _mock_response()
+    request = ChatRequest(
+        messages=[{"role": "user", "content": "hi"}],
+        extra={"stream": True, "extra_body": {"stream": True, "foo": 1}},
+    )
+    backend.chat(request)
+
+    call_kwargs = backend._client.messages.create.call_args[1]
+    assert "stream" not in call_kwargs
     assert call_kwargs["extra_body"] == {"foo": 1}
 
 
