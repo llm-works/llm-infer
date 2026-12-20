@@ -83,6 +83,8 @@ backends:
   fallback:
     type: anthropic
     api_key: sk-ant-...
+    # api_key_header: x-api-key     # Optional; for a gateway at base_url that reads
+                                    # only X-Api-Key (default: Authorization: Bearer)
 ```
 
 ### Backend Types
@@ -177,8 +179,8 @@ from llm_infer.client import Factory, FallbackClient
 
 router = Factory(lg).from_config(config)
 fallbacks = {
-    "gpt-4o": "claude-sonnet-4-20250514",
-    "claude-sonnet-4-20250514": "gemini-2.0-pro",  # chains: gpt-4o -> claude -> gemini
+    "gpt-4o": "claude-opus-5-5",
+    "claude-opus-5-5": "gemini-2.0-pro",  # chains: gpt-4o -> claude -> gemini
 }
 client = FallbackClient(lg, router, fallbacks)
 
@@ -202,7 +204,7 @@ more than one backend and the fallback map must select one deterministically:
 # gpt-4o is served by two backends: qualify to pick one
 fallbacks = {
     "gpt-4o@openai_primary": "gpt-4o@openai_backup",
-    "gpt-4o@openai_backup": "claude-sonnet-4-20250514",
+    "gpt-4o@openai_backup": "claude-opus-5-5",
 }
 ```
 

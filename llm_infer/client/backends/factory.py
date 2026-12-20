@@ -237,6 +237,6 @@ class BackendFactory:
         }
         if config.get("max_tokens") is not None:
             kwargs["max_tokens"] = config["max_tokens"]
-        if config.get("thinking_budget") is not None:
-            kwargs["thinking_budget"] = config["thinking_budget"]
+        if config.get("api_key_header") is not None:
+            kwargs["api_key_header"] = config["api_key_header"]
         return AnthropicBackend(**kwargs)

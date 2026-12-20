@@ -92,7 +92,7 @@ config = {
     },
 }  # see llm_infer/client/README.md for full schema
 router = factory.from_config(config)
-client = FallbackClient(lg, router, fallbacks={"gpt-4o": "claude-sonnet-4-20250514"})
+client = FallbackClient(lg, router, fallbacks={"gpt-4o": "claude-opus-5-5"})
 response = client.chat(messages, model="gpt-4o")
 ```
 

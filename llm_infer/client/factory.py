@@ -17,14 +17,14 @@ Example:
 
     # Direct factory methods - return LLMClient (single backend)
     client = factory.openai(base_url="http://localhost:8000/v1")
-    client = factory.anthropic(default_model="claude-sonnet-4-20250514")
+    client = factory.anthropic(default_model="claude-opus-5-5")
 
     # From configuration - returns LLMRouter (multi-backend support)
     config = {
         "default": "local",
         "backends": {
             "local": {"type": "openai_compatible", "base_url": "http://..."},
-            "cloud": {"type": "anthropic", "model": "claude-sonnet-4-20250514"},
+            "cloud": {"type": "anthropic", "model": "claude-opus-5-5"},
         },
     }
     router = factory.from_config(config)
@@ -552,7 +552,7 @@ class Factory:
 
     def anthropic(
         self,
-        default_model: str = "claude-sonnet-4-20250514",
+        default_model: str,
         api_key: str | Envelope | None = None,
         max_tokens: int = 4096,
         timeout: float = 120.0,

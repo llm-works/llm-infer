@@ -147,127 +147,155 @@ def test_chat_with_thinking(mock_anthropic: Any, mock_lg: Logger) -> None:
     assert result.reasoning == "reasoning"
 
 
-def test_chat_think_mode_applies_extended_thinking(
-    mock_anthropic: Any, mock_lg: Logger
+@pytest.mark.parametrize(
+    ("level", "effort"),
+    [
+        ("minimal", "low"),
+        ("low", "low"),
+        ("medium", "medium"),
+        ("high", "high"),
+        ("xhigh", "xhigh"),
+        ("max", "max"),
+    ],
+)
+def test_chat_reasoning_level_runs_adaptive_thinking(
+    mock_anthropic: Any, mock_lg: Logger, level: str, effort: str
 ) -> None:
-    """A reasoning level applies extended thinking parameters."""
+    """A reasoning level turns on adaptive thinking at the matching effort."""
     backend = _make_backend(mock_anthropic, mock_lg)
     backend._client.messages.create.return_value = _mock_response()
     request = ChatRequest(
         messages=[{"role": "user", "content": "hi"}],
-        reasoning_effort="medium",
-        max_tokens=4096,
+        reasoning_effort=level,  # type: ignore[arg-type]
     )
     backend.chat(request)
 
-    # Verify thinking parameter was passed
     call_kwargs = backend._client.messages.create.call_args[1]
-    assert "thinking" in call_kwargs
-    assert call_kwargs["thinking"]["type"] == "enabled"
-    # Budget should be default 80% of max_tokens (4096 * 0.8 = 3276)
-    assert call_kwargs["thinking"]["budget_tokens"] == 3276
+    assert call_kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
+    assert call_kwargs["output_config"] == {"effort": effort}
 
 
-def test_chat_reasoning_effort_none_sends_no_thinking(
+def test_chat_reasoning_effort_none_disables_thinking(
     mock_anthropic: Any, mock_lg: Logger
 ) -> None:
+    """'none' turns thinking off and sets no effort."""
     backend = _make_backend(mock_anthropic, mock_lg)
     backend._client.messages.create.return_value = _mock_response()
     request = ChatRequest(
-        messages=[{"role": "user", "content": "hi"}],
-        reasoning_effort="none",
-        max_tokens=4096,
+        messages=[{"role": "user", "content": "hi"}], reasoning_effort="none"
     )
     backend.chat(request)
 
-    assert "thinking" not in backend._client.messages.create.call_args[1]
+    call_kwargs = backend._client.messages.create.call_args[1]
+    assert call_kwargs["thinking"] == {"type": "disabled"}
+    assert "output_config" not in call_kwargs
 
 
-def test_chat_think_mode_custom_budget(mock_anthropic: Any, mock_lg: Logger) -> None:
-    """Test thinking_budget is configurable."""
+def test_chat_no_reasoning_level_sends_no_thinking(
+    mock_anthropic: Any, mock_lg: Logger
+) -> None:
+    """Without a level the model's own default applies."""
+    backend = _make_backend(mock_anthropic, mock_lg)
+    backend._client.messages.create.return_value = _mock_response()
+    backend.chat(ChatRequest(messages=[{"role": "user", "content": "hi"}]))
+
+    call_kwargs = backend._client.messages.create.call_args[1]
+    assert "thinking" not in call_kwargs
+    assert "output_config" not in call_kwargs
+
+
+def test_chat_sampling_keys_not_sent(mock_anthropic: Any, mock_lg: Logger) -> None:
+    """temperature, top_p and top_k never reach the SDK, from any source."""
+    backend = _make_backend(mock_anthropic, mock_lg)
+    backend._client.messages.create.return_value = _mock_response()
+    extra = {"top_p": 0.9, "extra_body": {"top_k": 5, "foo": 1}}
+    before = copy.deepcopy(extra)
+    request = ChatRequest(
+        messages=[{"role": "user", "content": "hi"}], temperature=0.2, extra=extra
+    )
+    backend.chat(request)
+
+    call_kwargs = backend._client.messages.create.call_args[1]
+    assert not {"temperature", "top_p", "top_k"} & call_kwargs.keys()
+    assert call_kwargs["extra_body"] == {"foo": 1}
+    assert extra == before
+
+
+def test_api_key_header_default_uses_sdk_client(
+    mock_anthropic: Any, mock_lg: Logger
+) -> None:
+    """By default the SDK builds its own HTTP client (bearer key)."""
+    _make_backend(mock_anthropic, mock_lg)
+    assert "http_client" not in mock_anthropic.Anthropic.call_args[1]
+
+
+def test_api_key_header_x_api_key_installs_auth_hook(
+    mock_anthropic: Any, mock_lg: Logger
+) -> None:
+    """x-api-key gives both clients an HTTP client that moves the key."""
     with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
-        from llm_infer.client.backends.providers.anthropic import AnthropicBackend
+        from llm_infer.client.backends.providers.anthropic import (
+            AnthropicBackend,
+            _send_key_as_x_api_key,
+        )
 
         backend = AnthropicBackend(
-            lg=mock_lg, name="test", api_key="test-key", thinking_budget=0.5
+            lg=mock_lg, name="test", api_key="k", api_key_header="x-api-key"
         )
-    backend._client.messages.create.return_value = _mock_response()
-    request = ChatRequest(
-        messages=[{"role": "user", "content": "hi"}],
-        reasoning_effort="high",
-        max_tokens=4096,
+        backend._new_async_client()
+
+    mock_anthropic.DefaultHttpxClient.assert_called_once_with(
+        auth=_send_key_as_x_api_key
     )
-    backend.chat(request)
-
-    call_kwargs = backend._client.messages.create.call_args[1]
-    # Budget should be 50% of max_tokens (4096 * 0.5 = 2048)
-    assert call_kwargs["thinking"]["budget_tokens"] == 2048
-
-
-def test_chat_think_mode_small_max_tokens(mock_anthropic: Any, mock_lg: Logger) -> None:
-    """Test thinking works with small max_tokens (budget_tokens < max_tokens)."""
-    backend = _make_backend(mock_anthropic, mock_lg)
-    backend._client.messages.create.return_value = _mock_response()
-    request = ChatRequest(
-        messages=[{"role": "user", "content": "hi"}],
-        reasoning_effort="low",
-        max_tokens=1000,
+    mock_anthropic.DefaultAsyncHttpxClient.assert_called_once_with(
+        auth=_send_key_as_x_api_key
     )
-    backend.chat(request)
-
-    call_kwargs = backend._client.messages.create.call_args[1]
-    # Budget should be 80% of max_tokens (1000 * 0.8 = 800)
-    # Must be < max_tokens to satisfy Anthropic API
-    assert call_kwargs["thinking"]["budget_tokens"] == 800
-    assert call_kwargs["thinking"]["budget_tokens"] < 1000
+    assert "http_client" in mock_anthropic.Anthropic.call_args[1]
+    assert "http_client" in mock_anthropic.AsyncAnthropic.call_args[1]
 
 
-def test_thinking_budget_validation(mock_anthropic: Any, mock_lg: Logger) -> None:
-    """Test thinking_budget must be in (0, 1]."""
+def test_api_key_header_rejects_unknown(mock_anthropic: Any, mock_lg: Logger) -> None:
     with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
         from llm_infer.client.backends.providers.anthropic import AnthropicBackend
 
-        # Valid values
-        AnthropicBackend(lg=mock_lg, name="test", api_key="key", thinking_budget=0.5)
-        AnthropicBackend(lg=mock_lg, name="test", api_key="key", thinking_budget=1.0)
-        AnthropicBackend(lg=mock_lg, name="test", api_key="key", thinking_budget=0.01)
-
-        # Invalid: zero
-        with pytest.raises(ValueError, match="thinking_budget must be in"):
-            AnthropicBackend(lg=mock_lg, name="test", api_key="key", thinking_budget=0)
-
-        # Invalid: negative
-        with pytest.raises(ValueError, match="thinking_budget must be in"):
+        with pytest.raises(ValueError, match="api_key_header"):
             AnthropicBackend(
-                lg=mock_lg, name="test", api_key="key", thinking_budget=-0.5
-            )
-
-        # Invalid: > 1
-        with pytest.raises(ValueError, match="thinking_budget must be in"):
-            AnthropicBackend(
-                lg=mock_lg, name="test", api_key="key", thinking_budget=1.5
+                lg=mock_lg,
+                name="test",
+                api_key="k",
+                api_key_header="X-Api-Key",  # type: ignore[arg-type]
             )
 
 
-def test_chat_think_mode_uses_extra_max_tokens(
-    mock_anthropic: Any, mock_lg: Logger
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        (
+            {"Authorization": "Bearer sk-1"},
+            {"x-api-key": "sk-1"},
+        ),
+        (
+            {"Authorization": "Basic abc"},
+            {"authorization": "Basic abc"},
+        ),
+    ],
+)
+def test_send_key_as_x_api_key(
+    headers: dict[str, str], expected: dict[str, str]
 ) -> None:
-    """Test thinking budget uses max_tokens from extra if provided."""
-    backend = _make_backend(mock_anthropic, mock_lg)
-    backend._client.messages.create.return_value = _mock_response()
-    # Pass max_tokens via extra - should override the request.max_tokens
-    request = ChatRequest(
-        messages=[{"role": "user", "content": "hi"}],
-        reasoning_effort="medium",
-        max_tokens=4096,
-        extra={"max_tokens": 2000},
-    )
-    backend.chat(request)
+    """The bearer key moves to X-Api-Key; any other Authorization stays."""
+    httpx2 = pytest.importorskip("httpx2")
+    from llm_infer.client.backends.providers.anthropic import _send_key_as_x_api_key
 
-    call_kwargs = backend._client.messages.create.call_args[1]
-    # Budget should be 80% of extra max_tokens (2000 * 0.8 = 1600), not 4096 * 0.8
-    assert call_kwargs["max_tokens"] == 2000
-    assert call_kwargs["thinking"]["budget_tokens"] == 1600
+    request = httpx2.Request(
+        "POST", "https://gateway.example/v1/messages", headers=headers
+    )
+    result = _send_key_as_x_api_key(request)
+
+    sent = {
+        k: v for k, v in result.headers.items() if k in ("authorization", "x-api-key")
+    }
+    assert sent == expected
 
 
 @pytest.mark.parametrize(
@@ -299,10 +327,48 @@ def test_chat_reasoning_effort_from_extra(
     backend.chat(request)
 
     call_kwargs = backend._client.messages.create.call_args[1]
-    assert ("thinking" in call_kwargs) is thinks
+    assert (call_kwargs["thinking"]["type"] == "adaptive") is thinks
     assert "reasoning_effort" not in call_kwargs
     assert "reasoning_effort" not in call_kwargs.get("extra_body", {})
     assert extra == before  # the caller's dicts are not changed
+
+
+_JSON_FORMAT = {"type": "json_schema", "json_schema": {"schema": {"type": "object"}}}
+
+
+@pytest.mark.parametrize(
+    "extra_body",
+    [
+        {"foo": 1},
+        {"foo": 1, "response_format": _JSON_FORMAT},
+    ],
+)
+def test_chat_extra_body_fields_reach_sdk(
+    mock_anthropic: Any, mock_lg: Logger, extra_body: dict[str, Any]
+) -> None:
+    """extra_body fields other than response_format are sent on."""
+    backend = _make_backend(mock_anthropic, mock_lg)
+    backend._client.messages.create.return_value = _mock_response()
+    request = ChatRequest(
+        messages=[{"role": "user", "content": "hi"}],
+        extra={"extra_body": extra_body},
+    )
+    backend.chat(request)
+
+    call_kwargs = backend._client.messages.create.call_args[1]
+    assert call_kwargs["extra_body"] == {"foo": 1}
+
+
+def test_chat_extra_body_left_unchanged(mock_anthropic: Any, mock_lg: Logger) -> None:
+    """Taking response_format out of extra_body leaves the caller's dict alone."""
+    backend = _make_backend(mock_anthropic, mock_lg)
+    backend._client.messages.create.return_value = _mock_response()
+    extra = {"extra_body": {"foo": 1, "response_format": _JSON_FORMAT}}
+    before = copy.deepcopy(extra)
+    request = ChatRequest(messages=[{"role": "user", "content": "hi"}], extra=extra)
+    backend.chat(request)
+
+    assert extra == before
 
 
 def test_chat_adapter_param_ignored(mock_anthropic: Any, mock_lg: Logger) -> None:
@@ -695,19 +761,6 @@ def test_stream_state_to_response_basic(mock_anthropic: Any, mock_lg: Logger) ->
     assert resp.content == "hello world"
     assert resp.reasoning == "reasoning"
     assert resp.model == "test-model"
-
-
-def test_stream_state_to_response_structured_output_overrides_finish(
-    mock_anthropic: Any, mock_lg: Logger
-) -> None:
-    _make_backend(mock_anthropic, mock_lg)
-    from llm_infer.client.backends.providers.anthropic import _StreamState
-
-    state = _StreamState(structured_output_tool="__structured_output__")
-    state.finish_reason = FinishReason.TOOL_CALLS
-    resp = state.to_response("model")
-    # Structured output overrides TOOL_CALLS -> STOP
-    assert resp.finish_reason == FinishReason.STOP
 
 
 def test_stream_state_to_response_no_thinking(

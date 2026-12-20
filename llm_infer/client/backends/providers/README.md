@@ -37,7 +37,7 @@ backend = AnthropicBackend(
     lg=logger,
     name="claude",
     api_key="sk-ant-...",
-    default_model="claude-sonnet-4-20250514",
+    default_model="claude-opus-5-5",
 )
 ```
 
@@ -45,7 +45,9 @@ Requires: `pip install 'llm-infer[anthropic]'`
 
 Key differences from OpenAI:
 - System messages passed separately (not in messages array)
-- Thinking uses `extended_thinking` with `budget_tokens`
+- `reasoning_effort` maps to adaptive thinking at that effort; `"none"` turns thinking off
+- `response_format` (`json_schema` only) maps to the API's structured output
+- `temperature`, `top_p` and `top_k` are not sent: the Anthropic API rejects them
 - Native Anthropic tool format
 
 ### GeminiBackend

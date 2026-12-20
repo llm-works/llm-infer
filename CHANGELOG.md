@@ -20,9 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI: `query --no-stream` sends the same chat-completions request as streaming, so `--system`,
   `--effort` and the model's chat template apply, and `--repetition-penalty` is sent as
   `frequency_penalty`.
+- **Breaking:** Anthropic backend requires `anthropic>=2.23,<3` (API version `2026-10-21`). It no
+  longer sends `temperature`/`top_p`/`top_k`; `reasoning_effort` maps to adaptive thinking and
+  effort (`thinking_budget` is removed); `response_format` uses structured output (`json_object`
+  raises). `Factory.anthropic()` requires `default_model`.
 
 ### Added
 
+- Client: Anthropic backend config `api_key_header: x-api-key` sends the key in `X-Api-Key` for
+  gateways that don't read `Authorization: Bearer`.
 - Client: `Factory.scripted()` returns an `LLMClient` that answers from a script (responses,
   exceptions, mid-stream failures, or a callable) or, with no script, from the request,
   without a network or model. See the client README.
@@ -36,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Client: one client or router used for async calls from several threads, each with its own
   event loop, no longer fails with `RuntimeError: Event loop is closed`; each loop gets its own
   connection pool.
+- Anthropic backend: `extra_body` fields other than `response_format` reach the API, and the
+  caller's `extra_body` is no longer changed.
 
 ## [0.9.0] - 2026-11-11
 

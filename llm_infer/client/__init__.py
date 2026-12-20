@@ -32,7 +32,7 @@ Quick Start:
         response = router.chat(messages, backend="openai")  # Routes to OpenAI
 
     # Async with Anthropic
-    async with factory.anthropic() as client:
+    async with factory.anthropic("claude-opus-5-5") as client:
         async for token in client.chat_stream_async(messages):
             print(token, end="")
 

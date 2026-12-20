@@ -151,13 +151,20 @@ lg = Logger("my-app")
 factory = Factory(lg)
 
 # Requires: pip install 'llm-infer[anthropic]'
-async with factory.anthropic(default_model="claude-sonnet-4-20250514") as client:
+async with factory.anthropic(default_model="claude-opus-5-5") as client:
     response = await client.chat_async(
         messages=[{"role": "user", "content": "Hello!"}],
         system="You are a helpful assistant.",
     )
     print(response.content)
 ```
+
+The Anthropic API (version `2026-10-21`, which `anthropic` 2.x sends) has no sampling settings:
+the backend does not send `temperature`, `top_p` or `top_k`, including on a fallback from another
+backend. `response_format` supports `json_schema` (sent as the API's structured output, the schema
+closed with `additionalProperties: false`); `json_object` has no Anthropic equivalent and raises
+`ValueError`. The SDK sends the key as `Authorization: Bearer`; for a gateway at `base_url` that
+reads only `X-Api-Key`, set `api_key_header: x-api-key` in the backend config.
 
 ## llm-infer Extensions
 
@@ -189,9 +196,13 @@ with factory.openai() as client:
     print(f"Answer: {response.content}")
 ```
 
-The level is sent as given to OpenAI-compatible backends; Anthropic maps any level but `"none"` to
-extended thinking, and Gemini maps `"none"` to what its surface accepts for off. The client reads
-`reasoning`, or `reasoning_content` from backends that still use that name.
+The level is sent as given to OpenAI-compatible backends. Anthropic runs adaptive thinking at the
+level as its effort (`"minimal"` as `"low"`) and returns a summary of the reasoning, and sends
+`"none"` as thinking disabled, which models that always think (Claude Opus 5.5, Sonnet 5.5) reject.
+Thinking counts against `max_tokens` (backend default 4096): at higher levels raise it, or the
+answer can be cut off (`finish_reason` `length`).
+Gemini maps `"none"` to what its surface accepts for off. The client reads `reasoning`, or
+`reasoning_content` from backends that still use that name.
 
 The levels are OpenAI's plus vLLM's `max`; each provider and model accepts a subset (Vertex:
 `minimal` to `high`), and a level it doesn't accept fails with that provider's HTTP 400.
@@ -258,7 +269,7 @@ def openai(
 
 # Anthropic Claude API
 def anthropic(
-    default_model: str = "claude-sonnet-4-20250514",
+    default_model: str,
     api_key: str | Envelope | None = None,
     max_tokens: int = 4096,
     timeout: float = 120.0,
@@ -377,7 +388,7 @@ response = router.chat(messages)
 response = router.chat(messages, backend="anthropic")
 
 # Route by model (model-to-backend resolution via ModelDiscovery)
-response = router.chat(messages, model="claude-sonnet-4-20250514")
+response = router.chat(messages, model="claude-opus-5-5")
 
 # Inspect routing without sending
 target = router.resolve(model="gpt-4")  # -> ResolvedTarget(backend=..., model=...)
@@ -404,8 +415,8 @@ from llm_infer.client import Factory, FallbackClient
 
 router = Factory(lg).from_config(config)
 fallbacks = {
-    "gpt-4o": "claude-sonnet-4-20250514",
-    "claude-sonnet-4-20250514": "gemini-2.0-pro",  # chains implicitly
+    "gpt-4o": "claude-opus-5-5",
+    "claude-opus-5-5": "gemini-2.0-pro",  # chains implicitly
 }
 client = FallbackClient(lg, router, fallbacks)
 response = client.chat(messages, model="gpt-4o")
@@ -418,7 +429,7 @@ with OpenRouter's `provider/model` names:
 ```python
 fallbacks = {
     "gpt-4o@openai_primary": "gpt-4o@openai_backup",
-    "gpt-4o@openai_backup": "claude-sonnet-4-20250514",
+    "gpt-4o@openai_backup": "claude-opus-5-5",
 }
 ```
 
@@ -552,7 +563,7 @@ backends:
       per_minute: 120
   anthropic:
     type: anthropic
-    model: claude-sonnet-4-20250514
+    model: claude-opus-5-5
     max_tokens: 4096
   vertex_direct:
     # Native Vertex REST (cachedContents + generateContent).
@@ -598,7 +609,7 @@ app = FastAPI()
 lg = Logger("gateway")
 factory = Factory(lg)
 router = factory.from_config(load_config())
-client = FallbackClient(lg, router, fallbacks={"gpt-4o": "claude-sonnet-4-20250514"})
+client = FallbackClient(lg, router, fallbacks={"gpt-4o": "claude-opus-5-5"})
 
 
 @app.post("/v1/chat/completions")
@@ -726,7 +737,7 @@ client = factory.openai(
 # Anthropic
 client = factory.anthropic(
     api_key="sk-ant-...",
-    model="claude-sonnet-4-20250514",
+    model="claude-opus-5-5",
 )
 ```
 

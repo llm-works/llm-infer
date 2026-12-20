@@ -19,7 +19,7 @@ For client creation, use Factory:
         print(response)
 
     # Async streaming with Anthropic
-    async with factory.anthropic() as client:
+    async with factory.anthropic("claude-opus-5-5") as client:
         async for token in client.chat_stream_async(messages):
             print(token, end="")
 
@@ -94,7 +94,7 @@ class LLMClient(ChatClient):
             response = client.chat(messages)
 
         # Async
-        async with factory.anthropic() as client:
+        async with factory.anthropic("claude-opus-5-5") as client:
             response = await client.chat_async(messages)
 
     Attributes:
