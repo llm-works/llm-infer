@@ -280,8 +280,11 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         """
         if self._api_key_header == "authorization":
             return {}
-        # The key the SDK sends: the configured one, else the env var it reads
-        key = self._revealed_api_key() or os.environ.get("ANTHROPIC_API_KEY")
+        # The key the SDK sends: the configured one, else the env var it reads, with the
+        # whitespace at its ends trimmed, as the SDK trims the header before the hook runs
+        key = (
+            self._revealed_api_key() or os.environ.get("ANTHROPIC_API_KEY") or ""
+        ).strip()
         if not key:
             raise ValueError(
                 "api_key_header x-api-key needs an API key (api_key or ANTHROPIC_API_KEY)"

@@ -165,7 +165,8 @@ backend. `response_format` supports `json_schema`, sent as the API's structured 
 is closed with `additionalProperties: false` and always enforced (the API has no non-strict mode,
 so `strict` is ignored, and `name` is not sent). `json_object` has no Anthropic equivalent and
 raises `ValueError`. The SDK sends the key as `Authorization: Bearer`; for a gateway at
-`base_url` that reads only `X-Api-Key`, set `api_key_header: x-api-key` in the backend config.
+`base_url` that reads only `X-Api-Key`, set `api_key_header: x-api-key` in the backend config
+(needs `api_key` or `ANTHROPIC_API_KEY`).
 
 ## llm-infer Extensions
 

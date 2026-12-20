@@ -84,7 +84,8 @@ backends:
     type: anthropic
     api_key: sk-ant-...
     # api_key_header: x-api-key     # Optional; for a gateway at base_url that reads
-                                    # only X-Api-Key (default: Authorization: Bearer)
+                                    # only X-Api-Key (default: Authorization: Bearer);
+                                    # needs api_key or ANTHROPIC_API_KEY
 ```
 
 ### Backend Types

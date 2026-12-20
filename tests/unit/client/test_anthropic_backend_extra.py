@@ -308,6 +308,42 @@ def test_api_key_header_x_api_key_does_not_follow_redirects(mock_lg: Logger) -> 
     asyncio.run(async_client.close())
 
 
+def test_api_key_header_x_api_key_sends_trimmed_key(mock_lg: Logger) -> None:
+    """A key ending in a line break still goes out in X-Api-Key, as the SDK trims it."""
+    pytest.importorskip("anthropic")
+    httpx2 = pytest.importorskip("httpx2")
+    from llm_infer.client.backends.providers.anthropic import AnthropicBackend
+
+    sent: list[Any] = []
+
+    def handler(request: Any) -> Any:
+        sent.append(request.headers)
+        message = {
+            "id": "m1",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-opus-5-5",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+        return httpx2.Response(200, json=message)
+
+    backend = AnthropicBackend(
+        lg=mock_lg,
+        name="test",
+        default_model="claude-opus-5-5",
+        api_key="sk-1\n",
+        api_key_header="x-api-key",
+    )
+    backend._client._client._transport = httpx2.MockTransport(handler)
+    backend.chat(ChatRequest(messages=[{"role": "user", "content": "hi"}]))
+    backend.close()
+
+    assert sent[0].get("x-api-key") == "sk-1"
+    assert "authorization" not in sent[0]
+
+
 @pytest.mark.parametrize(
     ("header", "hooked"),
     [("X-Api-Key", True), ("x-api-key", True), ("Authorization", False)],
@@ -323,7 +359,7 @@ def test_api_key_header_any_case(
             lg=mock_lg,
             name="test",
             api_key="k",
-            api_key_header=header,  # type: ignore[arg-type]
+            api_key_header=header,
         )
 
     assert ("http_client" in mock_anthropic.Anthropic.call_args[1]) is hooked
@@ -338,7 +374,7 @@ def test_api_key_header_rejects_unknown(mock_anthropic: Any, mock_lg: Logger) ->
                 lg=mock_lg,
                 name="test",
                 api_key="k",
-                api_key_header="bearer",  # type: ignore[arg-type]
+                api_key_header="bearer",
             )
 
 
