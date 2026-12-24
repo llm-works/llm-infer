@@ -163,10 +163,12 @@ The Anthropic API (version `2026-10-21`, which `anthropic` 2.x sends) has no sam
 the backend does not send `temperature`, `top_p` or `top_k`, including on a fallback from another
 backend. `response_format` supports `json_schema`, sent as the API's structured output: the schema
 is closed with `additionalProperties: false` and always enforced (the API has no non-strict mode,
-so `strict` is ignored, and `name` is not sent). `json_object` has no Anthropic equivalent and
-raises `ValueError`. The SDK sends the key as `Authorization: Bearer`; for a gateway at
-`base_url` that reads only `X-Api-Key`, set `api_key_header: x-api-key` in the backend config
-(needs `api_key` or `ANTHROPIC_API_KEY`).
+so `strict` is ignored, and `name` is not sent). Claude can return only the keys a schema lists, so
+one with an object open to others (a `dict` field, a Pydantic model with `extra="allow"`) raises
+`ValueError`; an array of key/value objects can carry such data. `json_object` has no Anthropic
+equivalent and raises `ValueError` too. The SDK sends the key as `Authorization: Bearer`; for a
+gateway at `base_url` that reads only `X-Api-Key`, set `api_key_header: x-api-key` in the backend
+config (needs `api_key` or `ANTHROPIC_API_KEY`).
 
 ## llm-infer Extensions
 

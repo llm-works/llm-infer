@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Bearer` (a gateway reading only `X-Api-Key` needs `api_key_header: x-api-key`), sampling keys
   are not sent, `reasoning_effort` is adaptive thinking (no `thinking_budget`), `response_format`
   is structured output (`json_object` raises), and `Factory.anthropic()` requires `default_model`.
+- **Breaking:** Anthropic backend: a `json_schema` with an object that allows keys it does not list
+  (a `dict` field, `extra="allow"`) raises `ValueError`, as the API cannot return those keys.
 
 ### Added
 

@@ -443,7 +443,8 @@ def test_chat_reasoning_effort_from_extra(
     assert extra == before  # the caller's dicts are not changed
 
 
-_JSON_FORMAT = {"type": "json_schema", "json_schema": {"schema": {"type": "object"}}}
+_NAME_SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}}}
+_JSON_FORMAT = {"type": "json_schema", "json_schema": {"schema": _NAME_SCHEMA}}
 
 
 @pytest.mark.parametrize(
@@ -515,7 +516,7 @@ def test_chat_output_config_in_extra_body_merges(
     assert call_kwargs["output_config"] == {
         "x": 1,
         "effort": "high",
-        "format": {"type": "json_schema", "schema": {"type": "object"}},
+        "format": {"type": "json_schema", "schema": _NAME_SCHEMA},
     }
     assert "extra_body" not in call_kwargs
 
