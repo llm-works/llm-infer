@@ -52,6 +52,8 @@ def make_backend(
             monkeypatch.setattr(client, "max_retries", 0)
             transport = httpx2.MockTransport(handler)
             monkeypatch.setattr(client._client, "_transport", transport)
+            # A proxy from the environment has its own transport, tried first
+            monkeypatch.setattr(client._client, "_mounts", {})
         monkeypatch.setattr(backend, "_get_async_client", lambda: async_client)
         return backend
 

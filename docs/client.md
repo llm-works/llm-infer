@@ -175,8 +175,10 @@ reads only `X-Api-Key`, set `api_key_header: x-api-key` in the backend config (n
 
 The SDK itself sends a request up to two more times after a failed connection, a timeout, or a 408,
 409, 429 or 5xx reply, though not once a stream has opened. The backend's `retry` and
-`FallbackClient` see only the last failure, so a request that gets no reply takes up to three times
-the backend's `timeout` before the next model is tried.
+`FallbackClient` see only the last failure. A timeout, which `retry` does not cover, therefore takes
+about three times the backend's `timeout` before the next model is tried. A failed connection, a 429
+or a 5xx is sent up to three times again on every retry, until `retry.timeout` runs out (never, at
+its default of 0).
 
 ## llm-infer Extensions
 
