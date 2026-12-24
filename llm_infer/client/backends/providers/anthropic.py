@@ -743,11 +743,12 @@ def _take_extra_key(extra: dict[str, Any], key: str) -> Any:
 
 
 def _find_open_objects(schema: Any, at: str = "#") -> Iterator[str]:
-    """Yield the place in schema of each object that allows keys it does not list."""
+    """Yield the place in schema of each open object transform_schema would close."""
     if not isinstance(schema, dict):
         return
     if _is_open_object(schema):
         yield at
+    # the keywords transform_schema recurses into; it turns others into description text
     for key in ("$defs", "properties"):
         for name, sub in (schema.get(key) or {}).items():
             yield from _find_open_objects(sub, f"{at}/{key}/{name}")

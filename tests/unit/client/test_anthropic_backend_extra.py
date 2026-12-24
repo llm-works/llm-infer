@@ -25,6 +25,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from appinfra.log import Logger
 
+from llm_infer.client import Factory, FallbackClient, LLMClient, LLMRouter
+from llm_infer.client.backends.providers.scripted import ScriptedBackend
 from llm_infer.client.errors import (
     BackendRequestError,
     BackendTimeoutError,
@@ -445,6 +447,34 @@ def test_chat_reasoning_effort_from_extra(
 
 _NAME_SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}}}
 _JSON_FORMAT = {"type": "json_schema", "json_schema": {"schema": _NAME_SCHEMA}}
+
+
+def test_refused_schema_ends_fallback_chain(
+    mock_anthropic: Any, mock_lg: Logger
+) -> None:
+    """A schema Anthropic refuses is raised; the chain does not route around it."""
+    factory = Factory(mock_lg)
+    down = factory.scripted([BackendUnavailableError("down")])
+    anthropic = LLMClient(mock_lg, _make_backend(mock_anthropic, mock_lg))
+    last = factory.scripted()
+    clients = {"down": down, "anthropic": anthropic, "last": last}
+    client = FallbackClient(
+        mock_lg,
+        LLMRouter(mock_lg, clients, "down"),
+        {"m@down": "m@anthropic", "m@anthropic": "m@last"},
+    )
+    open_schema = {"type": "object", "additionalProperties": {"type": "integer"}}
+    response_format = {"type": "json_schema", "json_schema": {"schema": open_schema}}
+
+    with pytest.raises(ValueError, match="keys it does not list"):
+        client.chat(
+            [{"role": "user", "content": "hi"}],
+            model="m@down",
+            response_format=response_format,
+        )
+
+    assert isinstance(last.backend, ScriptedBackend)
+    assert last.backend.requests == []
 
 
 @pytest.mark.parametrize(

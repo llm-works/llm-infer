@@ -425,6 +425,24 @@ class _Nested(BaseModel):
     tags: dict[str, str] | None
 
 
+_OPEN = {
+    "type": "object",
+    "title": "open",
+    "additionalProperties": {"type": "integer"},
+}
+
+
+def _closes_open_object(schema: Any) -> bool:
+    """Whether a transformed schema holds _OPEN as an object closed to other keys."""
+    if isinstance(schema, list):
+        return any(_closes_open_object(sub) for sub in schema)
+    if not isinstance(schema, dict):
+        return False
+    if schema.get("title") == "open" and schema.get("additionalProperties") is False:
+        return True
+    return any(_closes_open_object(sub) for sub in schema.values())
+
+
 class TestAnthropicStructuredOutput:
     """Test structured output (response_format) handling."""
 
@@ -560,6 +578,31 @@ class TestAnthropicStructuredOutput:
 
             sent = kwargs["output_config"]["format"]["schema"]
             assert sent == {**schema, "transformed": True}
+
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            pytest.param(_OPEN, id="root"),
+            pytest.param({"type": "object", "properties": {"a": _OPEN}}, id="property"),
+            pytest.param({"$ref": "#/$defs/A", "$defs": {"A": _OPEN}}, id="$defs"),
+            pytest.param({"anyOf": [_OPEN]}, id="anyOf"),
+            pytest.param({"oneOf": [_OPEN]}, id="oneOf"),
+            pytest.param({"allOf": [_OPEN]}, id="allOf"),
+            pytest.param({"type": "array", "items": _OPEN}, id="items"),
+            pytest.param({"type": "array", "prefixItems": [_OPEN]}, id="prefixItems"),
+            pytest.param({"type": "array", "contains": _OPEN}, id="contains"),
+        ],
+    )
+    def test_finds_the_open_objects_the_sdk_closes(
+        self, schema: dict[str, Any]
+    ) -> None:
+        """The check looks for open objects where the real SDK closes them."""
+        sdk = pytest.importorskip("anthropic")
+        from llm_infer.client.backends.providers.anthropic import _find_open_objects
+
+        found = bool(list(_find_open_objects(schema)))
+
+        assert found == _closes_open_object(sdk.transform_schema(schema))
 
     def test_top_level_response_format_wins(self, mock_anthropic: Any) -> None:
         """A top-level response_format wins over one in extra_body."""
