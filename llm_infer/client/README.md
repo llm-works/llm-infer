@@ -61,7 +61,7 @@ retry:                              # Optional: exponential backoff on failure
   backoff:
     base: 1.0                       # Initial delay (seconds)
     max: 60                         # Max delay (seconds)
-  timeout: 120                      # Request timeout (seconds, 0 = no timeout)
+  timeout: 120                      # Total retry time (seconds, 0 = no limit)
 
 backends:
   primary:
@@ -166,8 +166,8 @@ strategy:
   priority_order: [fast, reliable]
 ```
 
-For cross-provider model fallback on transient errors (5xx, timeout,
-unavailable), wrap the router with [`FallbackClient`](#cross-provider-fallback)
+For cross-provider model fallback on transient errors (5xx, 429, timeout,
+unavailable, or no status code), wrap the router with [`FallbackClient`](#cross-provider-fallback)
 instead of writing a custom strategy.
 
 ### Cross-Provider Fallback

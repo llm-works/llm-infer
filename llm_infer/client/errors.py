@@ -68,8 +68,8 @@ class BackendTimeoutError(BackendError):
 class BackendRequestError(BackendError):
     """Backend returned an error response.
 
-    Raised when the backend returns an HTTP 4xx or 5xx status code,
-    or when the response cannot be parsed correctly.
+    Raised when the backend returns an HTTP error or a redirect that is not
+    followed, or when the response cannot be parsed correctly.
 
     Attributes:
         status_code: The HTTP status code, if available.
@@ -84,3 +84,10 @@ class BackendRequestError(BackendError):
         """
         super().__init__(message)
         self.status_code = status_code
+
+    @property
+    def is_transient(self) -> bool:
+        """Whether the request may succeed later or on another backend."""
+        code = self.status_code
+        # No status: usually a failed transport or an unreadable reply, so worth a retry
+        return code is None or code == 429 or 500 <= code < 600

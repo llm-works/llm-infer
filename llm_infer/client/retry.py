@@ -18,10 +18,6 @@ from .errors import BackendRequestError, BackendUnavailableError
 from .log_utils import fmt_error
 from .types import ChatRequest, LLMCallbacks, SendContext, SendResult
 
-# Non-5xx status codes that should trigger retry (5xx are always retried)
-# 429 = rate limited, 529 = site overloaded (Cloudflare)
-TRANSIENT_4XX_CODES: frozenset[int] = frozenset({429, 529})
-
 
 class RetryBase:
     """Base class with core retry logic (transient detection, backoff, delay).
@@ -36,16 +32,9 @@ class RetryBase:
 
     def is_transient(self, exc: Exception) -> bool:
         """Check if exception is a transient error that should be retried."""
-        if isinstance(exc, BackendUnavailableError):
-            return True
         if isinstance(exc, BackendRequestError):
-            code = exc.status_code
-            if code is None:
-                return True
-            if 500 <= code < 600:
-                return True
-            return code in TRANSIENT_4XX_CODES
-        return False
+            return exc.is_transient
+        return isinstance(exc, BackendUnavailableError)
 
     def should_retry(
         self,
@@ -178,7 +167,7 @@ def _retry_reason(error: BackendUnavailableError | BackendRequestError) -> str:
             return "overloaded"
         if code is not None and 500 <= code < 600:
             return "server_error"
-    return "timeout"
+    return "no_status"
 
 
 class RetryHelper(RetryBase):

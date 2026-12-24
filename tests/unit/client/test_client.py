@@ -29,7 +29,12 @@ from llm_infer.client.backends import (
     OpenAICompatibleBackend,
 )
 from llm_infer.client.backends.auth import StaticAPIKeyAuth
-from llm_infer.client.errors import ConfigError
+from llm_infer.client.errors import (
+    BackendRequestError,
+    BackendUnavailableError,
+    ConfigError,
+)
+from llm_infer.client.retry import _retry_reason
 from llm_infer.schemas.openai import ChatCompletionUsage, FinishReason
 
 
@@ -1810,6 +1815,22 @@ class TestSendCallbacks:
         assert after_calls[1][1].status_code == 429
         assert after_calls[2][1].status_code == 200
         client.close()
+
+    @pytest.mark.parametrize(
+        ("error", "reason"),
+        [
+            (BackendUnavailableError("refused"), "unavailable"),
+            (BackendRequestError("limited", status_code=429), "rate_limit"),
+            (BackendRequestError("overloaded", status_code=529), "overloaded"),
+            (BackendRequestError("failed", status_code=500), "server_error"),
+            (BackendRequestError("dropped"), "no_status"),
+        ],
+    )
+    def test_retry_reason_names_the_error(
+        self, error: BackendUnavailableError | BackendRequestError, reason: str
+    ) -> None:
+        """The retry reason says what failed, also without a status code."""
+        assert _retry_reason(error) == reason
 
     @pytest.mark.asyncio
     async def test_async_send_callbacks_fire(self, mock_lg: Logger) -> None:

@@ -225,7 +225,8 @@ class SendContext:
     Attributes:
         attempt: Attempt number (1 = first, 2+ = retry).
         retry_reason: Why this attempt is a retry. None for first attempt.
-            Values: "rate_limit", "overloaded", "server_error", "timeout", "unavailable".
+            Values: "rate_limit", "overloaded", "server_error", "unavailable",
+            "no_status" (failed without a status code).
         delay_seconds: Backoff delay before this attempt. None for first attempt.
         model: Model being requested.
         backend: Backend name handling the request.
@@ -245,7 +246,8 @@ class SendResult:
     """Result passed to on_after_send callback.
 
     Attributes:
-        status_code: HTTP status code, or None if connection failed.
+        status_code: HTTP status code, or None if the failure has none (connection,
+            timeout, unreadable reply, unknown error in a stream).
         error: Exception if the request failed, None on success.
         elapsed_ms: Time from send to response headers (or error).
     """

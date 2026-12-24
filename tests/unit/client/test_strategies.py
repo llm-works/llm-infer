@@ -15,6 +15,7 @@ from llm_infer.client.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
 )
+from llm_infer.client.retry import RetryBase
 from llm_infer.client.strategies import (
     DefaultStrategy,
     DefaultStrategyFactory,
@@ -87,6 +88,16 @@ class TestDefaultTransientDetector:
         detector = DefaultTransientDetector()
         error = BackendRequestError("unauthorized", status_code=401)
         assert detector.classify(error) == TransientAction.FAIL
+
+    @pytest.mark.parametrize(
+        "status_code", [None, 400, 404, 422, 429, 499, 500, 501, 520, 524, 529, 599]
+    )
+    def test_agrees_with_retry(self, status_code: int | None) -> None:
+        """An error that is retried also moves on once the retries are used up."""
+        error = BackendRequestError("failed", status_code=status_code)
+        retried = RetryBase(MagicMock(spec=Logger)).is_transient(error)
+        action = DefaultTransientDetector().classify(error)
+        assert (action != TransientAction.FAIL) is retried
 
 
 class TestDefaultStrategy:

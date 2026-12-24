@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from llm_infer.client import Factory, LLMRouter
 from llm_infer.client.backends import RetryConfig
 from llm_infer.client.errors import (
     BackendRequestError,
@@ -459,6 +460,21 @@ class TestFallbackOnRateLimitAllPaths:
         assert tokens == ["partial"]
         assert exc_info.value.status_code == 429
         mock_logger.warning.assert_not_called()
+
+
+@pytest.mark.parametrize("status_code", [529, 520, None])
+def test_failed_model_is_replaced_by_the_next(status_code: int | None) -> None:
+    """An overloaded model, and a failure without a status, move on to the next model."""
+    lg = MagicMock()
+    error = BackendRequestError("failed", status_code=status_code)
+    reply = ChatResponse(content="ok", model="m", provider="scripted")
+    factory = Factory(lg)
+    clients = {"first": factory.scripted([error]), "next": factory.scripted([reply])}
+    client = FallbackClient(lg, LLMRouter(lg, clients, "first"), {"m@first": "m@next"})
+
+    response = client.chat([{"role": "user", "content": "hi"}], model="m@first")
+
+    assert response.content == "ok"
 
 
 class TestNoRetryWarning:

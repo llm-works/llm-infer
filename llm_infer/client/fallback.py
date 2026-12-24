@@ -69,8 +69,9 @@ class FallbackClient(ChatClient):
     """Client that wraps LLMRouter with automatic model fallback.
 
     When a request fails with a transient error (5xx, timeout, unavailable,
-    429 rate limit), FallbackClient consults the fallback pairs and retries
-    with equivalent models until one succeeds or the chain is exhausted.
+    429 rate limit, or no status code), FallbackClient consults the fallback
+    pairs and retries with equivalent models until one succeeds or the chain
+    is exhausted.
     For 429s the inner retry layer (RetryHelper) backs off against the same
     model first; fallback engages only once that budget is exhausted. A
     backend configured without retry falls back on its first transient
@@ -222,9 +223,9 @@ class FallbackClient(ChatClient):
         """Warn for backends without retry config.
 
         Without an inner retry budget, the first transient error (429, 5xx,
-        timeout, unavailable) from such a backend escalates straight to the
-        fallback model — no same-model backoff. Skipped when the router does
-        not expose a clients mapping (e.g. test doubles).
+        timeout, unavailable, no status code) from such a backend escalates
+        straight to the fallback model — no same-model backoff. Skipped when
+        the router does not expose a clients mapping (e.g. test doubles).
         """
         clients = getattr(self._router, "clients", None)
         if not isinstance(clients, Mapping):
@@ -243,12 +244,12 @@ class FallbackClient(ChatClient):
     def _should_fallback(self, error: BackendError) -> bool:
         """Check if error should trigger fallback.
 
-        Both RETRY_NEXT (5xx, timeout, unavailable) and RETRY_SAME (429 rate
-        limit) trigger fallback. A 429 only reaches this layer after the
-        inner RetryHelper has exhausted its same-model backoff budget, so
-        escalating to the fallback model is the only remaining way to keep
-        the request alive. Backends without a retry config fall back on their
-        first transient error (a warning is logged at construction).
+        Both RETRY_NEXT (5xx, timeout, unavailable, no status code) and
+        RETRY_SAME (429 rate limit) trigger fallback. A 429 only reaches this
+        layer after the inner RetryHelper has exhausted its same-model backoff
+        budget, so escalating to the fallback model is the only remaining way
+        to keep the request alive. Backends without a retry config fall back on
+        their first transient error (a warning is logged at construction).
         """
         action = self._detector.classify(error)
         return action in (TransientAction.RETRY_NEXT, TransientAction.RETRY_SAME)

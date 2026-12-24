@@ -50,8 +50,9 @@ def mock_anthropic() -> Any:
     mock_module.APIConnectionError = type(
         "APIConnectionError", (Exception,), {"message": "conn"}
     )
+    # A subclass of APIConnectionError, as in the SDK
     mock_module.APITimeoutError = type(
-        "APITimeoutError", (Exception,), {"message": "timeout"}
+        "APITimeoutError", (mock_module.APIConnectionError,), {"message": "timeout"}
     )
     mock_module.APIStatusError = type(
         "APIStatusError",
@@ -352,6 +353,8 @@ def test_api_key_header_x_api_key_sends_trimmed_key(
         api_key_header="x-api-key",
     )
     backend._client._client._transport = httpx2.MockTransport(handler)
+    # A proxy from the environment has its own transport, tried first
+    backend._client._client._mounts = {}
     backend.chat(ChatRequest(messages=[{"role": "user", "content": "hi"}]))
     backend.close()
 

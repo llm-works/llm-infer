@@ -35,7 +35,8 @@ class TransientAction(Enum):
 
     FAIL = "fail"  # Fatal error, raise immediately
     RETRY_SAME = "retry_same"  # Retry same backend with backoff (429 rate limit)
-    RETRY_NEXT = "retry_next"  # Try different backend (5xx, timeout, unavailable)
+    # Try different backend (5xx, timeout, unavailable, no status code)
+    RETRY_NEXT = "retry_next"
 
 
 class DecisionType(Enum):
@@ -47,13 +48,6 @@ class DecisionType(Enum):
     INITIAL = "initial"  # First attempt, preserve requested model
     RETRY_SAME = "retry_same"  # Retry same backend, preserve model
     FALLBACK = "fallback"  # Different backend, use target's default model
-
-
-# Status codes that should retry on a different backend
-RETRY_NEXT_STATUS_CODES = frozenset({500, 502, 503, 504})
-
-# Status codes that should retry same backend with backoff
-RETRY_SAME_STATUS_CODES = frozenset({429})
 
 
 @dataclass
@@ -147,21 +141,21 @@ class DefaultTransientDetector:
     """Default transient error classifier.
 
     Classification:
-    - RETRY_NEXT: BackendUnavailableError, BackendTimeoutError, 5xx errors
+    - RETRY_NEXT: BackendUnavailableError, BackendTimeoutError, and a
+      BackendRequestError with a 5xx status or none
     - RETRY_SAME: 429 rate limit (inner retry backs off on the same backend;
       FallbackClient escalates once that budget is exhausted)
-    - FAIL: All other errors (4xx client errors)
+    - FAIL: All other errors (3xx, and 4xx other than 429)
     """
 
     def classify(self, error: BackendError) -> TransientAction:
         """Classify error to determine retry action."""
         if isinstance(error, BackendUnavailableError | BackendTimeoutError):
             return TransientAction.RETRY_NEXT
-        if isinstance(error, BackendRequestError) and error.status_code is not None:
-            if error.status_code in RETRY_NEXT_STATUS_CODES:
-                return TransientAction.RETRY_NEXT
-            if error.status_code in RETRY_SAME_STATUS_CODES:
+        if isinstance(error, BackendRequestError) and error.is_transient:
+            if error.status_code == 429:
                 return TransientAction.RETRY_SAME
+            return TransientAction.RETRY_NEXT
         return TransientAction.FAIL
 
 
