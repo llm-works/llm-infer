@@ -106,7 +106,7 @@ class Factory:
               backoff:
                 base: 1.0
                 max: 60
-              timeout: 120           # Optional: request timeout in seconds
+              timeout: 120           # Optional: total retry time in seconds
             backends:
               backend_name:
                 enabled: true        # Optional, defaults to true
@@ -137,7 +137,7 @@ class Factory:
             When retry is specified, failed requests use exponential backoff.
             - backoff.base: Initial backoff delay in seconds (default: 1.0)
             - backoff.max: Maximum backoff delay in seconds (default: 60.0)
-            - timeout: Request timeout in seconds (default: 0, no timeout)
+            - timeout: Total retry time in seconds (default: 0, no limit)
 
         Args:
             config: Configuration dictionary.

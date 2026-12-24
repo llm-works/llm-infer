@@ -426,9 +426,9 @@ timeout are first retried with backoff against the same model by the inner
 is exhausted. Its default, 0, is no limit: set one, or an error that persists is
 retried without ever reaching the next model. A stream moves on only before its
 first token. Any other error ends the chain and is raised, even if a later model
-could serve the request: another 4xx, or the `ValueError` of a backend that
-cannot express it (Anthropic, for `json_object` or a schema with an object open
-to unlisted keys).
+could serve the request: another 4xx, a redirect (usually a wrong `base_url`), or
+the `ValueError` of a backend that cannot express it (Anthropic, for
+`json_object` or a schema with an object open to unlisted keys).
 
 ```python
 from llm_infer.client import Factory, FallbackClient

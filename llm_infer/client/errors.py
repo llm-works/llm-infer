@@ -68,8 +68,8 @@ class BackendTimeoutError(BackendError):
 class BackendRequestError(BackendError):
     """Backend returned an error response.
 
-    Raised when the backend returns an HTTP 4xx or 5xx status code,
-    or when the response cannot be parsed correctly.
+    Raised when the backend returns an HTTP error or a redirect that is not
+    followed, or when the response cannot be parsed correctly.
 
     Attributes:
         status_code: The HTTP status code, if available.

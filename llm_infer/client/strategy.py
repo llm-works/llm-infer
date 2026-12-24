@@ -145,7 +145,7 @@ class DefaultTransientDetector:
       BackendRequestError with a 5xx status or none
     - RETRY_SAME: 429 rate limit (inner retry backs off on the same backend;
       FallbackClient escalates once that budget is exhausted)
-    - FAIL: All other errors (4xx client errors)
+    - FAIL: All other errors (3xx, and 4xx other than 429)
     """
 
     def classify(self, error: BackendError) -> TransientAction:
