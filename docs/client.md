@@ -412,14 +412,15 @@ in config. The built-in `DefaultStrategy` covers round-robin.
 
 ### FallbackClient
 
-Wraps an `LLMRouter` and transparently retries on transient errors (500, 502,
-503, 504, timeout, unavailable, 429) with an equivalent model, until the chain
-is exhausted. For 429s the inner `RetryHelper` backs off against the same model
-first; fallback engages once that budget is exhausted. Any other error ends the
-chain and is raised, even if a later model could serve the request: another
-status code (529 included), or the `ValueError` of a backend that cannot express
-it (Anthropic, for `json_object` or a schema with an object open to unlisted
-keys).
+Wraps an `LLMRouter` and transparently retries on transient errors (any 5xx,
+529 included, 429, timeout, unavailable, or a failure without a status code,
+such as a dropped connection or an unreadable reply) with an equivalent model,
+until the chain is exhausted. All of these except a timeout are first retried
+with backoff against the same model by the inner `RetryHelper`; fallback engages
+once that budget is exhausted. A stream moves on only before its first token.
+Any other error ends the chain and is raised, even if a later model could serve
+the request: another 4xx, or the `ValueError` of a backend that cannot express it
+(Anthropic, for `json_object` or a schema with an object open to unlisted keys).
 
 ```python
 from llm_infer.client import Factory, FallbackClient

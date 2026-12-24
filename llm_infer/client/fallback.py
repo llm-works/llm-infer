@@ -69,8 +69,9 @@ class FallbackClient(ChatClient):
     """Client that wraps LLMRouter with automatic model fallback.
 
     When a request fails with a transient error (5xx, timeout, unavailable,
-    429 rate limit), FallbackClient consults the fallback pairs and retries
-    with equivalent models until one succeeds or the chain is exhausted.
+    429 rate limit, or no status code), FallbackClient consults the fallback
+    pairs and retries with equivalent models until one succeeds or the chain
+    is exhausted.
     For 429s the inner retry layer (RetryHelper) backs off against the same
     model first; fallback engages only once that budget is exhausted. A
     backend configured without retry falls back on its first transient

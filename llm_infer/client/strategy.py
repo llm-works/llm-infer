@@ -49,9 +49,6 @@ class DecisionType(Enum):
     FALLBACK = "fallback"  # Different backend, use target's default model
 
 
-# Status codes that should retry on a different backend
-RETRY_NEXT_STATUS_CODES = frozenset({500, 502, 503, 504})
-
 # Status codes that should retry same backend with backoff
 RETRY_SAME_STATUS_CODES = frozenset({429})
 
@@ -147,7 +144,8 @@ class DefaultTransientDetector:
     """Default transient error classifier.
 
     Classification:
-    - RETRY_NEXT: BackendUnavailableError, BackendTimeoutError, 5xx errors
+    - RETRY_NEXT: BackendUnavailableError, BackendTimeoutError, and a
+      BackendRequestError with a 5xx status or none
     - RETRY_SAME: 429 rate limit (inner retry backs off on the same backend;
       FallbackClient escalates once that budget is exhausted)
     - FAIL: All other errors (4xx client errors)
@@ -157,11 +155,10 @@ class DefaultTransientDetector:
         """Classify error to determine retry action."""
         if isinstance(error, BackendUnavailableError | BackendTimeoutError):
             return TransientAction.RETRY_NEXT
-        if isinstance(error, BackendRequestError) and error.status_code is not None:
-            if error.status_code in RETRY_NEXT_STATUS_CODES:
-                return TransientAction.RETRY_NEXT
+        if isinstance(error, BackendRequestError) and error.is_transient:
             if error.status_code in RETRY_SAME_STATUS_CODES:
                 return TransientAction.RETRY_SAME
+            return TransientAction.RETRY_NEXT
         return TransientAction.FAIL
 
 

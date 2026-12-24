@@ -50,8 +50,9 @@ def mock_anthropic() -> Any:
     mock_module.APIConnectionError = type(
         "APIConnectionError", (Exception,), {"message": "conn"}
     )
+    # A subclass of APIConnectionError, as in the SDK
     mock_module.APITimeoutError = type(
-        "APITimeoutError", (Exception,), {"message": "timeout"}
+        "APITimeoutError", (mock_module.APIConnectionError,), {"message": "timeout"}
     )
     mock_module.APIStatusError = type(
         "APIStatusError",

@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Anthropic backend: `extra_body` fields reach the API and the caller's `extra_body` is no longer
   changed; fields the backend handles itself are taken out (sampling keys, `stream`) or mapped
   (`reasoning_effort`, `response_format`, `thinking`, `output_config`).
+- `FallbackClient` moves to the next model on every error that is retried: any 5xx (Anthropic's 529
+  included) and failures without a status code; it stopped at all but 500, 502, 503 and 504.
+- Anthropic backend: a timeout raises `BackendTimeoutError`, not `BackendUnavailableError`, so the
+  backend's `retry` no longer applies to it, as with the OpenAI backend; an error inside a stream
+  has its type's status, not 200.
 
 ## [0.9.0] - 2026-11-11
 

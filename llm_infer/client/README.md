@@ -166,8 +166,8 @@ strategy:
   priority_order: [fast, reliable]
 ```
 
-For cross-provider model fallback on transient errors (5xx, timeout,
-unavailable), wrap the router with [`FallbackClient`](#cross-provider-fallback)
+For cross-provider model fallback on transient errors (5xx, 429, timeout,
+unavailable, or no status code), wrap the router with [`FallbackClient`](#cross-provider-fallback)
 instead of writing a custom strategy.
 
 ### Cross-Provider Fallback
