@@ -29,7 +29,7 @@ from collections.abc import (
     Iterator,
 )
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from appinfra import Envelope
 from appinfra.log import Logger
@@ -80,7 +80,7 @@ _ERROR_TYPE_STATUS: dict[str, int] = {
 
 def _error_status(error: anthropic.APIStatusError) -> int | None:
     """The HTTP status of an error; None for a stream error of an unknown type."""
-    if error.status_code >= 400:
+    if not 200 <= error.status_code < 300:
         return error.status_code
     # An error event in a stream: the response had already started with a 200
     return _ERROR_TYPE_STATUS.get(error.type or "")
@@ -331,6 +331,21 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         self._client.close()
         await self._async_clients.aclose()
 
+    def _raise_backend_error(
+        self, e: anthropic.APIConnectionError | anthropic.APIStatusError
+    ) -> NoReturn:
+        """Translate an Anthropic exception to a backend error."""
+        # First: a subclass of APIConnectionError
+        if isinstance(e, self._anthropic.APITimeoutError):
+            raise BackendTimeoutError(
+                f"Request timed out after {self._ctx.request_timeout}s per attempt"
+            ) from e
+        if isinstance(e, self._anthropic.APIConnectionError):
+            raise BackendUnavailableError("Failed to connect to Anthropic API") from e
+        raise BackendRequestError(
+            f"Anthropic API error: {e.message}", status_code=_error_status(e)
+        ) from e
+
     @contextmanager
     def _handle_errors(self) -> Generator[None, None, None]:
         """Context manager to translate Anthropic exceptions to backend errors."""
@@ -338,17 +353,11 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
             self._ctx.rate_limiter.next()
         try:
             yield
-        # First: a subclass of APIConnectionError
-        except self._anthropic.APITimeoutError as e:
-            raise BackendTimeoutError(
-                f"Request timed out after {self._ctx.request_timeout}s"
-            ) from e
-        except self._anthropic.APIConnectionError as e:
-            raise BackendUnavailableError("Failed to connect to Anthropic API") from e
-        except self._anthropic.APIStatusError as e:
-            raise BackendRequestError(
-                f"Anthropic API error: {e.message}", status_code=_error_status(e)
-            ) from e
+        except (
+            self._anthropic.APIConnectionError,
+            self._anthropic.APIStatusError,
+        ) as e:
+            self._raise_backend_error(e)
 
     @asynccontextmanager
     async def _handle_errors_async(self) -> AsyncGenerator[None, None]:
@@ -357,17 +366,11 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
             await asyncio.to_thread(self._ctx.rate_limiter.next)
         try:
             yield
-        # First: a subclass of APIConnectionError
-        except self._anthropic.APITimeoutError as e:
-            raise BackendTimeoutError(
-                f"Request timed out after {self._ctx.request_timeout}s"
-            ) from e
-        except self._anthropic.APIConnectionError as e:
-            raise BackendUnavailableError("Failed to connect to Anthropic API") from e
-        except self._anthropic.APIStatusError as e:
-            raise BackendRequestError(
-                f"Anthropic API error: {e.message}", status_code=_error_status(e)
-            ) from e
+        except (
+            self._anthropic.APIConnectionError,
+            self._anthropic.APIStatusError,
+        ) as e:
+            self._raise_backend_error(e)
 
     # =========================================================================
     # Request preparation

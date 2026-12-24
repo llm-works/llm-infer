@@ -173,6 +173,11 @@ description text, neither checked nor enforced. `json_object` has no Anthropic e
 reads only `X-Api-Key`, set `api_key_header: x-api-key` in the backend config (needs `api_key` or
 `ANTHROPIC_API_KEY`).
 
+The SDK itself sends a request up to two more times after a failed connection, a timeout, or a 408,
+409, 429 or 5xx reply, though not once a stream has opened. The backend's `retry` and
+`FallbackClient` see only the last failure, so a request that gets no reply takes up to three times
+the backend's `timeout` before the next model is tried.
+
 ## llm-infer Extensions
 
 The client supports llm-infer specific extensions for enhanced functionality.
@@ -414,13 +419,16 @@ in config. The built-in `DefaultStrategy` covers round-robin.
 
 Wraps an `LLMRouter` and transparently retries on transient errors (any 5xx,
 529 included, 429, timeout, unavailable, or a failure without a status code,
-such as a dropped connection or an unreadable reply) with an equivalent model,
-until the chain is exhausted. All of these except a timeout are first retried
-with backoff against the same model by the inner `RetryHelper`; fallback engages
-once that budget is exhausted. A stream moves on only before its first token.
-Any other error ends the chain and is raised, even if a later model could serve
-the request: another 4xx, or the `ValueError` of a backend that cannot express it
-(Anthropic, for `json_object` or a schema with an object open to unlisted keys).
+such as a dropped connection, or invalid JSON from an OpenAI-compatible backend)
+with an equivalent model, until the chain is exhausted. All of these except a
+timeout are first retried with backoff against the same model by the inner
+`RetryHelper`; fallback engages once that budget, the backend's `retry.timeout`,
+is exhausted. Its default, 0, is no limit: set one, or an error that persists is
+retried without ever reaching the next model. A stream moves on only before its
+first token. Any other error ends the chain and is raised, even if a later model
+could serve the request: another 4xx, or the `ValueError` of a backend that
+cannot express it (Anthropic, for `json_object` or a schema with an object open
+to unlisted keys).
 
 ```python
 from llm_infer.client import Factory, FallbackClient

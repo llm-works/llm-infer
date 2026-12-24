@@ -167,7 +167,7 @@ def _retry_reason(error: BackendUnavailableError | BackendRequestError) -> str:
             return "overloaded"
         if code is not None and 500 <= code < 600:
             return "server_error"
-    return "timeout"
+    return "no_status"
 
 
 class RetryHelper(RetryBase):

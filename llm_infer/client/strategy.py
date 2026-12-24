@@ -35,7 +35,8 @@ class TransientAction(Enum):
 
     FAIL = "fail"  # Fatal error, raise immediately
     RETRY_SAME = "retry_same"  # Retry same backend with backoff (429 rate limit)
-    RETRY_NEXT = "retry_next"  # Try different backend (5xx, timeout, unavailable)
+    # Try different backend (5xx, timeout, unavailable, no status code)
+    RETRY_NEXT = "retry_next"
 
 
 class DecisionType(Enum):
@@ -47,10 +48,6 @@ class DecisionType(Enum):
     INITIAL = "initial"  # First attempt, preserve requested model
     RETRY_SAME = "retry_same"  # Retry same backend, preserve model
     FALLBACK = "fallback"  # Different backend, use target's default model
-
-
-# Status codes that should retry same backend with backoff
-RETRY_SAME_STATUS_CODES = frozenset({429})
 
 
 @dataclass
@@ -156,7 +153,7 @@ class DefaultTransientDetector:
         if isinstance(error, BackendUnavailableError | BackendTimeoutError):
             return TransientAction.RETRY_NEXT
         if isinstance(error, BackendRequestError) and error.is_transient:
-            if error.status_code in RETRY_SAME_STATUS_CODES:
+            if error.status_code == 429:
                 return TransientAction.RETRY_SAME
             return TransientAction.RETRY_NEXT
         return TransientAction.FAIL

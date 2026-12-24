@@ -102,7 +102,8 @@ def _error_event(error_type: str) -> Callable[[Any], Any]:
 @pytest.mark.parametrize("path", _ALL_PATHS)
 def test_timeout_is_a_timeout(make_backend: Any, path: str) -> None:
     """A client timeout is not reported as a failed connection."""
-    with pytest.raises(BackendTimeoutError):
+    # The SDK may have sent the request more than once
+    with pytest.raises(BackendTimeoutError, match="per attempt"):
         _call(make_backend(_raising("ReadTimeout")), path)
 
 
@@ -135,13 +136,16 @@ def test_stream_error_event_status(
 
 
 @pytest.mark.parametrize("path", _ALL_PATHS)
-def test_http_error_keeps_its_status(make_backend: Any, path: str) -> None:
+@pytest.mark.parametrize("status_code", [301, 503])
+def test_http_error_keeps_its_status(
+    make_backend: Any, path: str, status_code: int
+) -> None:
     """An HTTP error keeps its own status, whatever type its body names."""
     body = {"type": "error", "error": {"type": "overloaded_error", "message": "boom"}}
-    backend = make_backend(lambda request: httpx2.Response(503, json=body))
+    backend = make_backend(lambda request: httpx2.Response(status_code, json=body))
     with pytest.raises(BackendRequestError) as exc_info:
         _call(backend, path)
-    assert exc_info.value.status_code == 503
+    assert exc_info.value.status_code == status_code
 
 
 def test_overloaded_stream_moves_to_the_next_model(

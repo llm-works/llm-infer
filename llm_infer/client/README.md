@@ -61,7 +61,7 @@ retry:                              # Optional: exponential backoff on failure
   backoff:
     base: 1.0                       # Initial delay (seconds)
     max: 60                         # Max delay (seconds)
-  timeout: 120                      # Request timeout (seconds, 0 = no timeout)
+  timeout: 120                      # Total retry time (seconds, 0 = no limit)
 
 backends:
   primary:

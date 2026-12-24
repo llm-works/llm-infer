@@ -89,5 +89,5 @@ class BackendRequestError(BackendError):
     def is_transient(self) -> bool:
         """Whether the request may succeed later or on another backend."""
         code = self.status_code
-        # No status: the transport failed or the reply was unreadable, not the request
+        # No status: usually a failed transport or an unreadable reply, so worth a retry
         return code is None or code == 429 or 500 <= code < 600
