@@ -3,12 +3,13 @@
 
 """Unit tests for Anthropic backend."""
 
-from typing import Any
+from typing import Annotated, Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from appinfra import Envelope
 from appinfra.log import Logger
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from llm_infer.client import ChatRequest
 
@@ -373,6 +374,75 @@ class TestAnthropicBackendMocked:
             assert backend._map_stop_reason("unknown") == "unknown"
 
 
+class _Plain(BaseModel):
+    """Every key listed; extra keys ignored, as by default."""
+
+    name: str
+
+
+class _NoFields(BaseModel):
+    """No keys at all, so {} is its whole answer."""
+
+
+class _ExtraForbidden(BaseModel):
+    """Every key listed, others refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+
+
+class _ExtraAllowed(BaseModel):
+    """Keys beyond the listed one are kept."""
+
+    model_config = ConfigDict(extra="allow")
+
+    name: str
+
+
+class _DictFields(BaseModel):
+    """A dict field: its keys are not in the schema."""
+
+    scores: dict[str, int]
+
+
+class _ListOfDicts(BaseModel):
+    """Dicts as the items of a list."""
+
+    rows: list[dict[str, Any]]
+
+
+class _PatternKeys(BaseModel):
+    """A dict whose keys have a pattern (patternProperties)."""
+
+    by_code: dict[Annotated[str, StringConstraints(pattern="^x")], int]
+
+
+class _Nested(BaseModel):
+    """Dicts in a referenced model and in an optional field."""
+
+    inner: _DictFields
+    tags: dict[str, str] | None
+
+
+_OPEN = {
+    "type": "object",
+    "title": "open",
+    "additionalProperties": {"type": "integer"},
+}
+
+
+def _closes_open_object(schema: Any) -> bool:
+    """Whether a transformed schema holds _OPEN as an object closed to other keys."""
+    if isinstance(schema, list):
+        return any(_closes_open_object(sub) for sub in schema)
+    if not isinstance(schema, dict):
+        return False
+    if schema.get("title") == "open" and schema.get("additionalProperties") is False:
+        return True
+    return any(_closes_open_object(sub) for sub in schema.values())
+
+
 class TestAnthropicStructuredOutput:
     """Test structured output (response_format) handling."""
 
@@ -456,6 +526,84 @@ class TestAnthropicStructuredOutput:
             with pytest.raises(ValueError, match=match):
                 self._prepare(backend, {"response_format": response_format})
 
+    @pytest.mark.parametrize(
+        ("schema", "where"),
+        [
+            (_DictFields.model_json_schema(), ["#/properties/scores"]),
+            (_ListOfDicts.model_json_schema(), ["#/properties/rows/items"]),
+            (_ExtraAllowed.model_json_schema(), ["#"]),
+            (_PatternKeys.model_json_schema(), ["#/properties/by_code"]),
+            (
+                _Nested.model_json_schema(),
+                ["#/$defs/_DictFields/properties/scores", "#/properties/tags/anyOf/0"],
+            ),
+            ({"type": "object"}, ["#"]),
+            ({"type": ["object", "null"], "additionalProperties": {}}, ["#"]),
+            (
+                {"oneOf": [{"type": "string"}, {"allOf": [{"type": "object"}]}]},
+                ["#/oneOf/1/allOf/0"],
+            ),
+        ],
+    )
+    def test_object_with_unlisted_keys_raises(
+        self, mock_anthropic: Any, schema: dict[str, Any], where: list[str]
+    ) -> None:
+        """An object whose unlisted keys the API would drop fails, and is named."""
+        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
+            backend = self._backend(mock_anthropic)
+            response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
+            with pytest.raises(ValueError, match="keys it does not list") as raised:
+                self._prepare(backend, {"response_format": response_format})
+
+            assert f" at {', '.join(where)};" in str(raised.value)
+
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            _Plain.model_json_schema(),
+            _ExtraForbidden.model_json_schema(),
+            _NoFields.model_json_schema(),
+            {"type": "object", "additionalProperties": False},
+            {"type": "array", "items": {"type": "string"}},
+        ],
+    )
+    def test_object_with_listed_keys_is_sent(
+        self, mock_anthropic: Any, schema: dict[str, Any]
+    ) -> None:
+        """A schema that only omits additionalProperties, or forbids more, is sent."""
+        with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
+            backend = self._backend(mock_anthropic)
+            response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
+            kwargs = self._prepare(backend, {"response_format": response_format})
+
+            sent = kwargs["output_config"]["format"]["schema"]
+            assert sent == {**schema, "transformed": True}
+
+    @pytest.mark.parametrize(
+        "schema",
+        [
+            pytest.param(_OPEN, id="root"),
+            pytest.param({"type": "object", "properties": {"a": _OPEN}}, id="property"),
+            pytest.param({"$ref": "#/$defs/A", "$defs": {"A": _OPEN}}, id="$defs"),
+            pytest.param({"anyOf": [_OPEN]}, id="anyOf"),
+            pytest.param({"oneOf": [_OPEN]}, id="oneOf"),
+            pytest.param({"allOf": [_OPEN]}, id="allOf"),
+            pytest.param({"type": "array", "items": _OPEN}, id="items"),
+            pytest.param({"type": "array", "prefixItems": [_OPEN]}, id="prefixItems"),
+            pytest.param({"type": "array", "contains": _OPEN}, id="contains"),
+        ],
+    )
+    def test_finds_the_open_objects_the_sdk_closes(
+        self, schema: dict[str, Any]
+    ) -> None:
+        """The check looks for open objects where the real SDK closes them."""
+        sdk = pytest.importorskip("anthropic")
+        from llm_infer.client.backends.providers.anthropic import _find_open_objects
+
+        found = bool(list(_find_open_objects(schema)))
+
+        assert found == _closes_open_object(sdk.transform_schema(schema))
+
     def test_top_level_response_format_wins(self, mock_anthropic: Any) -> None:
         """A top-level response_format wins over one in extra_body."""
         with patch.dict("sys.modules", {"anthropic": mock_anthropic}):
@@ -475,7 +623,7 @@ class TestAnthropicStructuredOutput:
             tools = [{"type": "function", "function": {"name": "get_weather"}}]
             response_format = {
                 "type": "json_schema",
-                "json_schema": {"schema": {"type": "object"}},
+                "json_schema": {"schema": _Plain.model_json_schema()},
             }
             kwargs = self._prepare(
                 backend,

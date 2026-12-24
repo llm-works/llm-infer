@@ -537,7 +537,8 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         sent.
 
         Raises:
-            ValueError: For json_object, or json_schema without a schema.
+            ValueError: For json_object, or json_schema without a schema or with
+                an object that allows keys it does not list.
         """
         format_type = (response_format or {}).get("type", "text")
         if format_type == "text":
@@ -550,6 +551,13 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
         schema = (response_format or {}).get("json_schema", {}).get("schema")
         if not schema:
             raise ValueError("response_format json_schema needs a schema")
+        if open_objects := list(_find_open_objects(schema)):
+            raise ValueError(
+                "response_format schema has an object that allows keys it does not "
+                "list, which Anthropic would leave out of the reply, at "
+                f"{', '.join(open_objects)}; list the keys, or use an array of "
+                "key/value objects"
+            )
         return {
             "type": "json_schema",
             "schema": self._anthropic.transform_schema(schema),
@@ -732,6 +740,37 @@ def _take_extra_key(extra: dict[str, Any], key: str) -> Any:
         if value is None:
             value = nested
     return value
+
+
+def _find_open_objects(schema: Any, at: str = "#") -> Iterator[str]:
+    """Yield the place in schema of each open object transform_schema would close."""
+    if not isinstance(schema, dict):
+        return
+    if _is_open_object(schema):
+        yield at
+    # the keywords transform_schema recurses into; it turns others into description text
+    for key in ("$defs", "properties"):
+        for name, sub in (schema.get(key) or {}).items():
+            yield from _find_open_objects(sub, f"{at}/{key}/{name}")
+    for key in ("anyOf", "oneOf", "allOf"):
+        for i, sub in enumerate(schema.get(key) or []):
+            yield from _find_open_objects(sub, f"{at}/{key}/{i}")
+    yield from _find_open_objects(schema.get("items"), f"{at}/items")
+
+
+def _is_open_object(schema: dict[str, Any]) -> bool:
+    """Whether schema is an object that asks for keys it does not list."""
+    types = schema.get("type")
+    if "object" not in (types if isinstance(types, list) else [types]):
+        return False
+    if schema.get("patternProperties"):
+        return True
+    additional = schema.get("additionalProperties")
+    if additional is None:
+        # JSON Schema's default allows more keys, but a schema with properties
+        # that says nothing (any plain Pydantic model) does not ask for them
+        return "properties" not in schema
+    return additional is not False
 
 
 def _resolve_reasoning_effort(typed: str | None, extra: dict[str, Any]) -> Any:
