@@ -12,8 +12,8 @@ from concurrent.futures import Future
 from queue import Empty
 from typing import Any, TypeVar
 
-from appinfra.app.fastapi import Inbox
 from appinfra.log import Logger
+from appinfra.runtime import Inbox
 
 from .handler import RequestHandler
 from .processors import RequestProcessor, create_request_processor_chain
@@ -26,8 +26,8 @@ class InboxSink:
     """The handler's replies, on the inbox under their request's id.
 
     A reply carrying ``error`` fails its request with ResponseError; the inbox
-    drops a reply after its request's final one. A stream reply its client has
-    no room for is kept, and sent only by the inbox's recv() or flush().
+    drops a reply to a request that has ended. put() never waits: a stream whose
+    client has left too much unread ends with BacklogError at its route.
     """
 
     def __init__(self, inbox: Inbox) -> None:
@@ -104,7 +104,6 @@ def run_engine_loop(
 
     while not shutdown.is_set():
         try:
-            # Also sends the replies kept for clients that had no room
             _, request = inbox.recv(timeout=poll_timeout)
         except TimeoutError:
             pass

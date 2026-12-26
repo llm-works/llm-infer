@@ -10,7 +10,7 @@ import asyncio
 from typing import Any
 
 from appinfra.log import Logger
-from appinfra.runtime import ChanClosedError, StoppedError
+from appinfra.runtime import BacklogError, ChanClosedError, StoppedError
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 from starlette.requests import Request as HTTPRequest
@@ -23,8 +23,12 @@ from .cancel import send_cancel, wait_for_disconnect
 SHUTDOWN_ERRORS = (ChanClosedError, StoppedError)
 SHUTDOWN_MESSAGE = "Server shutting down"
 
+# Those that leave the handler working on the request, which needs a cancel: no
+# reply in time, or a stream cut off as its client left too much of it unread
+GAVE_UP_ERRORS = (TimeoutError, BacklogError)
+
 # What a request to the engine side can fail with
-IPC_ERRORS = (TimeoutError, ResponseError, *SHUTDOWN_ERRORS)
+IPC_ERRORS = (*GAVE_UP_ERRORS, ResponseError, *SHUTDOWN_ERRORS)
 
 # Status -> (HTTP code, default message)
 #

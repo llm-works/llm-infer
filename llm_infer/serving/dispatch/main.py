@@ -351,9 +351,7 @@ class BootSequence:
         3. Engine shutdown (stops an auto-started vLLM server; its exit ends
            the in-flight HTTP calls, which can't be interrupted otherwise)
         4. Wait briefly for those calls to return
-        5. Send the replies the inbox kept for slow clients, those that have
-           room now (the engine loop, which sent them, has exited)
-        6. Stop the HTTP server
+        5. Stop the HTTP server
         """
         if self._memory_ticker and self._memory_ticker.is_running():
             self._memory_ticker.stop()
@@ -368,8 +366,6 @@ class BootSequence:
 
         if self._server and self._server.is_running:
             server = self._server
-            if (inbox := server.inbox) is not None:
-                self._run_shutdown_step("replies", inbox.flush)
             self._run_shutdown_step(
                 "server",
                 lambda: server.stop(timeout=self._config.dispatch.server_stop_timeout),
@@ -477,9 +473,9 @@ class BootSequence:
             .subprocess.with_ipc()
             .with_reply_key(attrgetter("id"))  # the route-made request id
             .with_log_file(cfg.log_file)
-            .with_auto_restart(enabled=True)
             .with_response_timeout(cfg.response_timeout)
             .done()
+            .with_auto_restart(enabled=True)
             .uvicorn.with_workers(cfg.uvicorn.workers)
             .with_timeout_keep_alive(cfg.uvicorn.timeout_keep_alive)
             .with_log_level(cfg.uvicorn.log_level)
