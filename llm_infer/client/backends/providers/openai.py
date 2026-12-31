@@ -20,7 +20,6 @@ llm-infer Extensions:
 
 from __future__ import annotations
 
-import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
@@ -279,7 +278,7 @@ class OpenAICompatibleBackend(AsyncRequestTrackingMixin, Backend):
         Returns parsed JSON body and lowercased response headers.
         """
         if self._ctx.rate_limiter is not None:
-            await asyncio.to_thread(self._ctx.rate_limiter.next)
+            await self._ctx.rate_limiter.anext()
         self._acquire_async_request()
         try:
             client = self._get_async_client()
@@ -302,7 +301,7 @@ class OpenAICompatibleBackend(AsyncRequestTrackingMixin, Backend):
         starts; the caller passes the same ``state`` it uses for chunks.
         """
         if self._ctx.rate_limiter is not None:
-            await asyncio.to_thread(self._ctx.rate_limiter.next)
+            await self._ctx.rate_limiter.anext()
         self._acquire_async_request()
         try:
             client = self._get_async_client()

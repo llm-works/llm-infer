@@ -52,6 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   twice, unless a stream has opened); an error inside a stream has its type's status, not 200.
 - Callbacks: `SendContext.retry_reason` is `no_status`, not `timeout`, after a failure without a
   status code.
+- Client: cancelling an async call that waits for its rate limit ends the wait at once and frees its
+  slot; it kept a thread asleep until the slot came, which also held up the program's exit.
 
 ## [0.9.0] - 2026-11-11
 

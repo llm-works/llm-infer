@@ -31,7 +31,6 @@ Usage:
 
 from __future__ import annotations
 
-import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Self
@@ -144,7 +143,7 @@ class Backend(ABC):
     async def _wait_rate_limit_async(self) -> None:
         """Wait for rate limiter (async)."""
         if self._ctx.rate_limiter is not None:
-            await asyncio.to_thread(self._ctx.rate_limiter.next)
+            await self._ctx.rate_limiter.anext()
 
     @property
     @abstractmethod

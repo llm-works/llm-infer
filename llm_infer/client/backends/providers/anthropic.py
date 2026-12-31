@@ -18,7 +18,6 @@ Key differences from OpenAI-compatible backends:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from collections.abc import (
@@ -363,7 +362,7 @@ class AnthropicBackend(AsyncRequestTrackingMixin, Backend):
     async def _handle_errors_async(self) -> AsyncGenerator[None, None]:
         """Async context manager to translate Anthropic exceptions to backend errors."""
         if self._ctx.rate_limiter is not None:
-            await asyncio.to_thread(self._ctx.rate_limiter.next)
+            await self._ctx.rate_limiter.anext()
         try:
             yield
         except (
