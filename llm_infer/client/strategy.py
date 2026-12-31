@@ -58,8 +58,9 @@ class RoutingContext:
     Passed to strategy.select() so it can make informed decisions.
 
     Attributes:
-        request: The ChatRequest being routed, its model as asked for: None,
-            "auto" and "default" are resolved for each backend tried.
+        request: The ChatRequest being routed. Its model is the one asked for by
+            the caller or by the strategy's last decision (None after a FALLBACK);
+            None, "auto" and "default" are resolved for each backend tried.
         backend: Explicit backend requested (highest priority).
         role: Application-defined role (e.g., "exploration", "synthesis").
         metadata: Extensible DotDict for user data and strategy state.

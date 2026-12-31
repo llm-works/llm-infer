@@ -122,7 +122,8 @@ A server without a model list is probed until it has accepted one request.
 
 A server error (5xx, except 501) is taken to mean that the server is down or starting. With
 `retry` configured, the probe is repeated until `retry.timeout`, by default without limit.
-A server that always answers `/models` that way needs a `model` or `models` in its config.
+A server that always answers `/models` that way needs a `models` list in its config; a
+`model` alone does not help a call that asks for `auto`.
 
 `router.resolve()` probes too, once and blocking; `lookup=False` leaves `auto` as it is.
 
