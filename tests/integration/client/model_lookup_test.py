@@ -148,9 +148,10 @@ def _router(
     return router
 
 
-async def _collect(client: Any) -> str:
+async def _collect(client: Any, model: str | None) -> str:
     """The whole reply of an async stream."""
-    return "".join([token async for token in client.chat_stream_async(USER)])
+    tokens = client.chat_stream_async(USER, model=model)
+    return "".join([token async for token in tokens])
 
 
 def _start(call: Callable[[], T]) -> Future[T]:
@@ -172,20 +173,20 @@ def _run(main: Coroutine[Any, Any, T]) -> T:
     return asyncio.run(asyncio.wait_for(main, LIMIT_S))
 
 
-def _call(client: Any, path: str) -> str:
+def _call(client: Any, path: str, model: str | None = None) -> str:
     """Send one request through the named method and return the reply, in time."""
-    return _start(partial(_send, client, path)).result(LIMIT_S)
+    return _start(partial(_send, client, path, model)).result(LIMIT_S)
 
 
-def _send(client: Any, path: str) -> str:
+def _send(client: Any, path: str, model: str | None = None) -> str:
     """Send one request through the named method and return the reply."""
     if path == "chat":
-        return str(client.chat(USER).content)
+        return str(client.chat(USER, model=model).content)
     if path == "chat_stream":
-        return "".join(client.chat_stream(USER))
+        return "".join(client.chat_stream(USER, model=model))
     if path == "chat_async":
-        return str(asyncio.run(client.chat_async(USER)).content)
-    return asyncio.run(_collect(client))
+        return str(asyncio.run(client.chat_async(USER, model=model)).content)
+    return asyncio.run(_collect(client, model))
 
 
 @pytest.mark.parametrize("path", _PATHS)
@@ -394,6 +395,38 @@ def test_server_that_refuses_everything_is_asked_again(
     server.list_status = 200
     assert _call(router, path) == "ok"
     assert server.names == ["auto", "real"]
+
+
+@pytest.mark.parametrize("path", _PATHS)
+def test_retry_shows_that_a_server_needs_no_model_list(
+    server: _Server, path: str
+) -> None:
+    """The configured model sent in place of "auto" doesn't hide it."""
+    server.list_status, server.knows_any, server.chat_status = 404, True, 503
+    server.listen()
+    callbacks, _ = _sends(server)
+    retry = {"base": 0.001, "timeout": WAIT_S}
+    router = _router(server, callbacks, model="own", retry=retry)
+    assert _call(router, path, "auto") == "ok"
+    lookups = server.lookups
+    assert _call(router, path, "auto") == "ok"
+    assert (server.names, server.lookups) == (["own"] * 3, lookups)
+
+
+@pytest.mark.parametrize("path", _PATHS)
+def test_retry_finds_the_list_of_a_server_now_up(server: _Server, path: str) -> None:
+    """The first attempt got no list and sent the configured model."""
+    server.list_status, server.chat_status = 404, 503
+    server.listen()
+
+    def on_retry(*_: Any) -> None:
+        server.list_status = server.chat_status = 200
+
+    retry = {"base": 0.001, "timeout": WAIT_S}
+    callbacks = LLMCallbacks(on_retry=on_retry)
+    router = _router(server, callbacks, model="own", retry=retry)
+    assert _call(router, path, "auto") == "ok"
+    assert server.names == ["own", "real"]
 
 
 def _sends(server: _Server) -> tuple[LLMCallbacks, list[tuple[str, str | None]]]:

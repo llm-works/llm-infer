@@ -456,20 +456,21 @@ class LLMClient(ChatClient):
         )
 
     # One attempt at a request. The model lookup is part of it, so that a lookup
-    # that fails is logged, retried and fallen back from as a request is.
+    # that fails is logged, retried and fallen back from as a request is. It goes by
+    # the model the call asked for: request.model has the one the last attempt sent.
 
-    def _send(self, request: ChatRequest) -> ChatResponse:
+    def _send(self, request: ChatRequest, asked: str | None) -> ChatResponse:
         """Send a request, its model looked up if need be."""
-        found = self._find_model(request)
+        found = self._find_model(request, asked)
         response = self._backend.chat(request)
         self._accepted(found)
         return response
 
     def _send_stream(
-        self, request: ChatRequest, holder: ResponseHolder | None
+        self, request: ChatRequest, asked: str | None, holder: ResponseHolder | None
     ) -> Iterator[str]:
         """Stream a request, its model looked up if need be."""
-        found = self._find_model(request)
+        found = self._find_model(request, asked)
         tokens = self._backend.chat_stream(request, holder)
         first = next(tokens, None)
         self._accepted(found)  # the caller may not read on
@@ -477,18 +478,20 @@ class LLMClient(ChatClient):
             yield first
             yield from tokens
 
-    async def _send_async(self, request: ChatRequest) -> ChatResponse:
+    async def _send_async(
+        self, request: ChatRequest, asked: str | None
+    ) -> ChatResponse:
         """Send a request (async), its model looked up if need be."""
-        found = await self._find_model_async(request)
+        found = await self._find_model_async(request, asked)
         response = await self._backend.chat_async(request)
         self._accepted(found)
         return response
 
     async def _send_stream_async(
-        self, request: ChatRequest, holder: ResponseHolder | None
+        self, request: ChatRequest, asked: str | None, holder: ResponseHolder | None
     ) -> AsyncIterator[str]:
         """Stream a request (async), its model looked up if need be."""
-        found = await self._find_model_async(request)
+        found = await self._find_model_async(request, asked)
         tokens = self._backend.chat_stream_async(request, holder)
         first = await anext(tokens, None)
         self._accepted(found)  # the caller may not read on
@@ -497,12 +500,12 @@ class LLMClient(ChatClient):
             async for token in tokens:
                 yield token
 
-    def _find_model(self, request: ChatRequest) -> bool:
+    def _find_model(self, request: ChatRequest, asked: str | None) -> bool:
         """Set the model of a request for "auto" to the backend's first.
 
         Returns False if the backend lists none.
         """
-        if self._discovery is None or request.model != "auto":
+        if self._discovery is None or asked != "auto":
             return True
         models: list[str] = []
         try:
@@ -512,9 +515,9 @@ class LLMClient(ChatClient):
         request.model = models[0] if models else self._unlisted_model()
         return bool(models)
 
-    async def _find_model_async(self, request: ChatRequest) -> bool:
+    async def _find_model_async(self, request: ChatRequest, asked: str | None) -> bool:
         """_find_model() for an event loop."""
-        if self._discovery is None or request.model != "auto":
+        if self._discovery is None or asked != "auto":
             return True
         models: list[str] = []
         try:
@@ -561,8 +564,9 @@ class LLMClient(ChatClient):
             },
         )
         start_t = start()
+        asked = request.model
         response = self._retry.call(
-            lambda: self._send(request),
+            lambda: self._send(request, asked),
             request=request,
             callbacks=self._callbacks,
         )
@@ -598,10 +602,11 @@ class LLMClient(ChatClient):
             },
         )
         start_t = start()
+        asked = request.model
         self._fire_on_request(request)
         try:
             yield from self._retry.stream(
-                lambda: self._send_stream(request, holder),
+                lambda: self._send_stream(request, asked, holder),
                 request=request,
                 callbacks=self._callbacks,
             )
@@ -626,8 +631,9 @@ class LLMClient(ChatClient):
             },
         )
         start_t = start()
+        asked = request.model
         response = await self._retry.call_async(
-            lambda: self._send_async(request),
+            lambda: self._send_async(request, asked),
             request=request,
             callbacks=self._callbacks,
         )
@@ -663,10 +669,11 @@ class LLMClient(ChatClient):
             },
         )
         start_t = start()
+        asked = request.model
         self._fire_on_request(request)
         try:
             async for token in self._retry.stream_async(
-                lambda: self._send_stream_async(request, holder),
+                lambda: self._send_stream_async(request, asked, holder),
                 request=request,
                 callbacks=self._callbacks,
             ):
