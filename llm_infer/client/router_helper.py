@@ -19,7 +19,7 @@ from ..schemas.openai import ReasoningEffort
 from .client import LLMClient
 from .errors import BackendError
 from .log_utils import fmt_error
-from .strategy import RoutingContext, RoutingDecision, RoutingResult
+from .strategy import DecisionType, RoutingContext, RoutingDecision, RoutingResult
 from .types import ChatRequest, ChatResponse
 
 if TYPE_CHECKING:
@@ -48,12 +48,17 @@ def prepare_routing(
     role: str | None,
     context: RoutingContext | None,
 ) -> tuple[ChatRequest, RoutingContext, RoutingDecision]:
-    """Build routing context, get initial decision, and apply any request updates."""
+    """Build routing context, get initial decision, and apply any request updates.
+
+    The returned request has the model as it was asked for; the one to send is
+    the decision's.
+    """
     ctx = build_routing_context(request, backend, role, context)
     decision = get_initial_decision(router, ctx)
-    request = decision.updated_request or request
-    ctx.request = request
-    return request, ctx, decision
+    asked = _asked_request(ctx.request, decision)
+    decision = _normalize_decision(router, asked, decision)
+    ctx.request = decision.updated_request or asked
+    return asked, ctx, decision
 
 
 def setup_routing(  # cq: max-lines=35
@@ -93,48 +98,47 @@ def setup_routing(  # cq: max-lines=35
     return prepare_routing(router, request, backend, role, routing_context)
 
 
+def _asked_request(request: ChatRequest, decision: RoutingDecision) -> ChatRequest:
+    """The request a decision is for, its model yet to be resolved."""
+    asked = decision.updated_request or request
+    if decision.decision_type is DecisionType.FALLBACK:
+        return dataclasses.replace(asked, model=None)
+    return asked
+
+
 def _normalize_decision(
     router: LLMRouter,
     request: ChatRequest,
     decision: RoutingDecision,
 ) -> RoutingDecision:
-    """Ensure decision has model resolved for target backend.
+    """Set the decision's request to *request*, its model resolved for the backend.
 
-    Strategy may return backend-only decisions; this resolves the model
-    so "auto"/"default" aliases work correctly for any backend. An "auto" the
-    backend has to be asked for is left to the client's attempt.
+    An "auto" the backend has to be asked for is left to the client's attempt.
     """
-    base_request = decision.updated_request or request
     resolved = router.resolve(
-        model=base_request.model, backend=decision.backend, lookup=False
+        model=request.model, backend=decision.backend, lookup=False
     )
-    updated = dataclasses.replace(base_request, model=resolved.model)
-    return RoutingDecision(
-        backend=resolved.backend,
-        updated_request=updated,
-        metadata=decision.metadata,
-    )
+    updated = dataclasses.replace(request, model=resolved.model)
+    return dataclasses.replace(decision, updated_request=updated)
 
 
 def get_initial_decision(
     router: LLMRouter,
     context: RoutingContext,
 ) -> RoutingDecision:
-    """Get initial routing decision from strategy or legacy resolution."""
+    """Get initial routing decision from strategy, or else from the router."""
     if router.strategy is not None:
         decision = router.strategy.select(router, context)
         if decision:
             if decision.backend in router.clients:
-                return _normalize_decision(router, context.request, decision)
+                return decision
             router._lg.warning(
                 "strategy returned invalid backend, falling back",
                 extra={"backend": decision.backend, "available": list(router.clients)},
             )
-    resolved = router.resolve(
-        model=context.request.model, backend=context.backend, lookup=False
+    return RoutingDecision(
+        backend=router._resolve_backend(context.request.model, context.backend)
     )
-    updated_request = dataclasses.replace(context.request, model=resolved.model)
-    return RoutingDecision(backend=resolved.backend, updated_request=updated_request)
 
 
 def make_result(
@@ -232,7 +236,8 @@ class FallbackLoop:
         decision: RoutingDecision,
     ) -> None:
         self.router = router
-        self.request = request
+        self._asked_model = request.model  # resolved anew for each backend
+        self.request = decision.updated_request or request
         self.ctx = ctx
         self.decision = decision
         self._done = False
@@ -263,11 +268,11 @@ class FallbackLoop:
             self.router, e, self.ctx, self.decision, self._start_time
         )
         if next_decision:
-            request = self.request
-            if request.model == "auto":  # its lookup failed; the next has its default
-                request = dataclasses.replace(request, model=None)
-            self.decision = _normalize_decision(self.router, request, next_decision)
-            self.request = self.decision.updated_request or self.request
+            request = dataclasses.replace(self.request, model=self._asked_model)
+            asked = _asked_request(request, next_decision)
+            self._asked_model = asked.model
+            self.decision = _normalize_decision(self.router, asked, next_decision)
+            self.request = self.decision.updated_request or asked
             self.ctx.request = self.request
         else:
             raise e

@@ -254,6 +254,15 @@ class TestLookup:
         assert discovery.known_model("b", "default", "auto") == "real"
         assert discovery.known_model("b", "other", "auto") == "other"
 
+    def test_default_is_auto_without_a_configured_model(
+        self, discovery: ModelDiscovery
+    ) -> None:
+        """Omitting the model is not: the server then uses its own default."""
+        assert discovery.known_model("b", "default") == "auto"
+        assert discovery.resolve_model("b", "default") == "real"
+        assert discovery.resolve_model("b", "default", "configured") == "configured"
+        assert discovery.resolve_model("b", None) is None
+
     @pytest.mark.parametrize("answer", [BackendUnavailableError("down"), [[]]])
     def test_only_models_are_kept(
         self, discovery: ModelDiscovery, backend: MockBackend, answer: Any

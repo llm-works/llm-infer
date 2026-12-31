@@ -170,6 +170,10 @@ strategy:
   priority_order: [fast, reliable]
 ```
 
+When a strategy goes on to another backend after an error, a model named by the caller
+is kept; without one, each backend uses its own default. A decision with
+`decision_type=DecisionType.FALLBACK` uses the new backend's default in either case.
+
 For cross-provider model fallback on transient errors (5xx, 429, timeout,
 unavailable, or no status code), wrap the router with [`FallbackClient`](#cross-provider-fallback)
 instead of writing a custom strategy.

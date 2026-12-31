@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 # Reserved model names that require resolution
 # - "auto": Probe backend via list_models(), pick first available
-# - "default": Use configured default_model for this backend
+# - "default": Use configured default_model for this backend, "auto" without one
 RESERVED_MODEL_NAMES = frozenset({"auto", "default"})
 
 
@@ -146,7 +146,8 @@ class ModelDiscovery:
         """Resolve model name to actual model for a backend.
 
         Handles reserved names:
-        - None or "default": Use default_model config
+        - None: Use default_model config, which may be None too
+        - "default": Use default_model config, or "auto" without one
         - "auto": Probe backend, pick first available model
 
         Args:
@@ -175,8 +176,10 @@ class ModelDiscovery:
         default_model: str | None = None,
     ) -> str | None:
         """resolve_model() without a probe: "auto" until the models are known."""
-        if model is None or model == "default":
+        if model is None:
             model = default_model
+        elif model == "default":
+            model = default_model or "auto"
         if model != "auto":
             return model
         with self._lock:

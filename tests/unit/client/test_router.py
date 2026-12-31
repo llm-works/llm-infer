@@ -19,6 +19,9 @@ from llm_infer.client import (
 )
 from llm_infer.client.backends import Backend, BackendContext
 from llm_infer.client.discovery import ModelDiscovery
+from llm_infer.client.errors import BackendUnavailableError
+from llm_infer.client.strategies import DefaultStrategy
+from llm_infer.client.strategy import DecisionType, RoutingDecision, RoutingResult
 
 
 @pytest.fixture
@@ -533,6 +536,106 @@ class TestNormalizeDecision:
 
         assert normalized.updated_request is not None
         assert normalized.updated_request.model == "specific-model"
+
+
+class _Script(DefaultStrategy):
+    """Answers each error with the next of the given decisions."""
+
+    def __init__(self, *decisions: RoutingDecision) -> None:
+        """Take the decisions, in order."""
+        self._decisions = iter(decisions)
+        self.failed: list[RoutingDecision] = []
+
+    def on_error(
+        self, router: LLMRouter, result: RoutingResult
+    ) -> RoutingDecision | None:
+        """Note the decision that failed and return the next, if any."""
+        self.failed.append(result.decision)
+        return next(self._decisions, None)
+
+
+class TestModelOnBackendSwitch:
+    """The model each backend is sent when a strategy goes on to the next."""
+
+    @staticmethod
+    def _sent(
+        lg: Logger, model: str | None, strategy: _Script
+    ) -> list[tuple[str, ChatRequest]]:
+        """Make a call whose every attempt fails; return what each backend got."""
+        sent: list[tuple[str, ChatRequest]] = []
+
+        def failing(name: str) -> MagicMock:
+            def chat(request: ChatRequest) -> ChatResponse:
+                sent.append((name, request))
+                raise BackendUnavailableError("down")
+
+            return MagicMock(side_effect=chat)
+
+        backends = {n: MockBackend(lg, n, default_model=f"model-{n}") for n in "abc"}
+        discovery = ModelDiscovery(lg, backends, {})
+        clients = {n: LLMClient(lg, b, discovery) for n, b in backends.items()}
+        for name, backend in backends.items():
+            backend.chat = failing(name)
+        router = LLMRouter(lg, clients, "a", discovery, strategy)
+        with pytest.raises(BackendUnavailableError):
+            router.chat([{"role": "user", "content": "hi"}], model=model)
+        return sent
+
+    def _models(
+        self, lg: Logger, model: str | None, *decisions: RoutingDecision
+    ) -> list[tuple[str, str | None]]:
+        """_sent(), with only the model of each request."""
+        sent = self._sent(lg, model, _Script(*decisions))
+        return [(name, request.model) for name, request in sent]
+
+    @pytest.mark.parametrize("model", [None, "default"])
+    @pytest.mark.parametrize("kind", [DecisionType.INITIAL, DecisionType.FALLBACK])
+    def test_each_backend_uses_its_default(
+        self, mock_lg: Logger, model: str | None, kind: DecisionType
+    ) -> None:
+        """A caller that named no model doesn't get the first backend's elsewhere."""
+        sent = self._models(mock_lg, model, RoutingDecision("b", decision_type=kind))
+        assert sent == [("a", "model-a"), ("b", "model-b")]
+
+    def test_named_model_is_kept(self, mock_lg: Logger) -> None:
+        """The next backend may serve it as well."""
+        sent = self._models(mock_lg, "mine", RoutingDecision("b"))
+        assert sent == [("a", "mine"), ("b", "mine")]
+
+    def test_fallback_replaces_a_named_model(self, mock_lg: Logger) -> None:
+        """Later attempts go on from there, not from the caller's model."""
+        sent = self._models(
+            mock_lg,
+            "mine",
+            RoutingDecision("b", decision_type=DecisionType.FALLBACK),
+            RoutingDecision("b", decision_type=DecisionType.RETRY_SAME),
+            RoutingDecision("c"),
+        )
+        assert sent == [
+            ("a", "mine"),
+            ("b", "model-b"),
+            ("b", "model-b"),
+            ("c", "model-c"),
+        ]
+
+    def test_updated_request_is_kept(self, mock_lg: Logger) -> None:
+        """What a strategy changes holds for the attempts after it."""
+        changed = ChatRequest(messages=[], model="its-own", temperature=0.5)
+        strategy = _Script(
+            RoutingDecision("b", updated_request=changed), RoutingDecision("c")
+        )
+        sent = self._sent(mock_lg, None, strategy)[1:]
+        assert [(n, r.model, r.temperature) for n, r in sent] == [
+            ("b", "its-own", 0.5),
+            ("c", "its-own", 0.5),
+        ]
+
+    def test_strategy_sees_its_own_decision(self, mock_lg: Logger) -> None:
+        """RoutingResult.decision has the type the strategy gave it."""
+        strategy = _Script(RoutingDecision("b", decision_type=DecisionType.FALLBACK))
+        self._sent(mock_lg, None, strategy)
+        kinds = [decision.decision_type for decision in strategy.failed]
+        assert kinds == [DecisionType.INITIAL, DecisionType.FALLBACK]
 
 
 class TestLLMClientDefaultModel:
