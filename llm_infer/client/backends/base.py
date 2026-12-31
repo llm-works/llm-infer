@@ -9,6 +9,7 @@ both sync and async methods for chat completion.
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -219,6 +220,10 @@ class Backend(ABC):
             BackendRequestError: Backend returned an error.
         """
         return []
+
+    async def list_models_async(self) -> list[str]:
+        """list_models() for an event loop; on a thread unless overridden."""
+        return await asyncio.to_thread(self.list_models)
 
     # =========================================================================
     # Resource management

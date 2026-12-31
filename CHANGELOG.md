@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   status code.
 - Client: cancelling an async call that waits for its rate limit ends the wait at once and frees its
   slot; it kept a thread asleep until the slot came, which also held up the program's exit.
+- Client: with the model `auto`, a model lookup that fails is retried and fallen back from as the
+  request is; it was never repeated, and every later call asked for a model named "auto".
+  Simultaneous first calls share one lookup, and an async call's no longer blocks the event loop.
 
 ## [0.9.0] - 2026-11-11
 

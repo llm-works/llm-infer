@@ -194,30 +194,27 @@ class FallbackClient(ChatClient):
 
     def _resolve_target(
         self, current_key: str | None
-    ) -> tuple[LLMClient, ResolvedTarget, str]:
-        """Split ``current_key`` and resolve to (client, resolved, effective_key).
+    ) -> tuple[LLMClient, ResolvedTarget]:
+        """Split ``current_key`` and resolve to (client, resolved).
 
         When ``current_key`` contains ``@``, the backend part is passed as an
         explicit override to the router (highest routing priority).
-
-        When ``current_key`` is None (caller omitted model), returns the
-        router-resolved model as ``effective_key`` so fallback lookup uses
-        the actual model, not the string ``"None"``.
         """
         model, backend_hint = (
             parse_fallback_key(current_key) if current_key is not None else (None, None)
         )
-        resolved = self._router.resolve(model=model, backend=backend_hint)
-        client = self._router.get_client(backend=resolved.backend)
-        if current_key is not None:
-            effective_key = current_key
-        elif resolved.model is not None:
-            effective_key = resolved.model
-        else:
-            # No model specified and router has no default — fallback can't engage.
-            # Use empty string; lookup will find nothing and chain exhausts.
-            effective_key = ""
-        return client, resolved, effective_key
+        resolved = self._router.resolve(model=model, backend=backend_hint, lookup=False)
+        return self._router.get_client(backend=resolved.backend), resolved
+
+    @staticmethod
+    def _failed_key(current_key: str | None, request: ChatRequest) -> str:
+        """The key to look up the next fallback by.
+
+        Where the caller omitted the model it is the request's, which the client
+        sets once the backend has named it. Without either it is empty: nothing
+        is found, and the chain exhausts.
+        """
+        return current_key or request.model or ""
 
     def _warn_backends_without_retry(self) -> None:
         """Warn for backends without retry config.
@@ -346,19 +343,19 @@ class FallbackClient(ChatClient):
 
         while True:
             attempt += 1
-            client, resolved, effective_key = self._resolve_target(current_key)
-            if original_key is None:
-                original_key = effective_key
+            client, resolved = self._resolve_target(current_key)
             req = dataclasses.replace(request, model=resolved.model)
             try:
                 return client._chat(req)
             except BackendError as e:
                 if not self._should_fallback(e):
                     raise
+                failed_key = self._failed_key(current_key, req)
+                original_key = original_key or failed_key
                 next_key = self._next_or_exhaust(
-                    effective_key, resolved.backend, original_key, e
+                    failed_key, resolved.backend, original_key, e
                 )
-                self._log_fallback(effective_key, next_key, e, attempt)
+                self._log_fallback(failed_key, next_key, e, attempt)
                 current_key = next_key
 
     def chat_stream(
@@ -403,9 +400,7 @@ class FallbackClient(ChatClient):
         while True:
             attempt += 1
             streamed = False
-            client, resolved, effective_key = self._resolve_target(current_key)
-            if original_key is None:
-                original_key = effective_key
+            client, resolved = self._resolve_target(current_key)
             req = dataclasses.replace(request, model=resolved.model)
             try:
                 for token in client._chat_stream(req, holder):
@@ -415,10 +410,12 @@ class FallbackClient(ChatClient):
             except BackendError as e:
                 if streamed or not self._should_fallback(e):
                     raise
+                failed_key = self._failed_key(current_key, req)
+                original_key = original_key or failed_key
                 next_key = self._next_or_exhaust(
-                    effective_key, resolved.backend, original_key, e
+                    failed_key, resolved.backend, original_key, e
                 )
-                self._log_fallback(effective_key, next_key, e, attempt)
+                self._log_fallback(failed_key, next_key, e, attempt)
                 current_key = next_key
 
     # =========================================================================
@@ -463,19 +460,19 @@ class FallbackClient(ChatClient):
 
         while True:
             attempt += 1
-            client, resolved, effective_key = self._resolve_target(current_key)
-            if original_key is None:
-                original_key = effective_key
+            client, resolved = self._resolve_target(current_key)
             req = dataclasses.replace(request, model=resolved.model)
             try:
                 return await client._chat_async(req)
             except BackendError as e:
                 if not self._should_fallback(e):
                     raise
+                failed_key = self._failed_key(current_key, req)
+                original_key = original_key or failed_key
                 next_key = self._next_or_exhaust(
-                    effective_key, resolved.backend, original_key, e
+                    failed_key, resolved.backend, original_key, e
                 )
-                self._log_fallback(effective_key, next_key, e, attempt)
+                self._log_fallback(failed_key, next_key, e, attempt)
                 current_key = next_key
 
     def chat_stream_async(
@@ -520,9 +517,7 @@ class FallbackClient(ChatClient):
         while True:
             attempt += 1
             streamed = False
-            client, resolved, effective_key = self._resolve_target(current_key)
-            if original_key is None:
-                original_key = effective_key
+            client, resolved = self._resolve_target(current_key)
             req = dataclasses.replace(request, model=resolved.model)
             try:
                 async for token in client._chat_stream_async(req, holder):
@@ -532,10 +527,12 @@ class FallbackClient(ChatClient):
             except BackendError as e:
                 if streamed or not self._should_fallback(e):
                     raise
+                failed_key = self._failed_key(current_key, req)
+                original_key = original_key or failed_key
                 next_key = self._next_or_exhaust(
-                    effective_key, resolved.backend, original_key, e
+                    failed_key, resolved.backend, original_key, e
                 )
-                self._log_fallback(effective_key, next_key, e, attempt)
+                self._log_fallback(failed_key, next_key, e, attempt)
                 current_key = next_key
 
     # =========================================================================

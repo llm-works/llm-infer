@@ -101,10 +101,13 @@ def _normalize_decision(
     """Ensure decision has model resolved for target backend.
 
     Strategy may return backend-only decisions; this resolves the model
-    so "auto"/"default" aliases work correctly for any backend.
+    so "auto"/"default" aliases work correctly for any backend. An "auto" the
+    backend has to be asked for is left to the client's attempt.
     """
     base_request = decision.updated_request or request
-    resolved = router.resolve(model=base_request.model, backend=decision.backend)
+    resolved = router.resolve(
+        model=base_request.model, backend=decision.backend, lookup=False
+    )
     updated = dataclasses.replace(base_request, model=resolved.model)
     return RoutingDecision(
         backend=resolved.backend,
@@ -127,7 +130,9 @@ def get_initial_decision(
                 "strategy returned invalid backend, falling back",
                 extra={"backend": decision.backend, "available": list(router.clients)},
             )
-    resolved = router.resolve(model=context.request.model, backend=context.backend)
+    resolved = router.resolve(
+        model=context.request.model, backend=context.backend, lookup=False
+    )
     updated_request = dataclasses.replace(context.request, model=resolved.model)
     return RoutingDecision(backend=resolved.backend, updated_request=updated_request)
 
@@ -258,9 +263,10 @@ class FallbackLoop:
             self.router, e, self.ctx, self.decision, self._start_time
         )
         if next_decision:
-            self.decision = _normalize_decision(
-                self.router, self.request, next_decision
-            )
+            request = self.request
+            if request.model == "auto":  # its lookup failed; the next has its default
+                request = dataclasses.replace(request, model=None)
+            self.decision = _normalize_decision(self.router, request, next_decision)
             self.request = self.decision.updated_request or self.request
             self.ctx.request = self.request
         else:

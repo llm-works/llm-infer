@@ -183,27 +183,25 @@ class OpenAICompatibleBackend(AsyncRequestTrackingMixin, Backend):
             self._ctx.rate_limiter.next()
         url = f"{self._base_url}/models"
         try:
-            resp = self._client.get(url, headers=self._build_headers())
-            resp.raise_for_status()
-            data = resp.json()
-            models: list[str] = [m["id"] for m in data.get("data", [])]
-            return models
-        except httpx.ConnectError as e:
-            raise BackendUnavailableError(
-                f"Failed to connect to {self._base_url}"
-            ) from e
-        except httpx.TimeoutException as e:
-            raise BackendTimeoutError(
-                f"Request timed out after {self._ctx.request_timeout}s"
-            ) from e
-        except httpx.HTTPStatusError as e:
-            raise BackendRequestError(
-                f"Backend error: {e.response.text}", status_code=e.response.status_code
-            ) from e
-        except httpx.RequestError as e:
-            raise BackendRequestError(f"Transport error: {e}") from e
-        except (json.JSONDecodeError, KeyError) as e:
-            raise BackendRequestError(f"Invalid models response: {e}") from e
+            return _parse_models(self._client.get(url, headers=self._build_headers()))
+        except httpx.HTTPError as e:
+            self._raise_backend_error(e)
+
+    async def list_models_async(self) -> list[str]:
+        """list_models() without blocking the event loop."""
+        if self._ctx.rate_limiter is not None:
+            await self._ctx.rate_limiter.anext()
+        self._acquire_async_request()
+        try:
+            client = self._get_async_client()
+            headers = await self._build_headers_async()
+            return _parse_models(
+                await client.get(f"{self._base_url}/models", headers=headers)
+            )
+        except httpx.HTTPError as e:
+            self._raise_backend_error(e)
+        finally:
+            self._release_async_request()
 
     # =========================================================================
     # Request execution
@@ -676,6 +674,18 @@ def _lower_headers(headers: Any) -> dict[str, str]:
     like ``headers["x-gemini-service-tier"]``.
     """
     return {str(k).lower(): str(v) for k, v in headers.items()}
+
+
+def _parse_models(resp: httpx.Response) -> list[str]:
+    """The model IDs in a /models reply."""
+    resp.raise_for_status()
+    try:
+        return [m["id"] for m in resp.json().get("data", [])]
+    except (json.JSONDecodeError, KeyError) as e:
+        # With its status: the server did answer, so a retry would not help
+        raise BackendRequestError(
+            f"Invalid models response: {e}", status_code=resp.status_code
+        ) from e
 
 
 def _reasoning_text(message: dict[str, Any]) -> str:

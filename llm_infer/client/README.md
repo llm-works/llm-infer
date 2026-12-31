@@ -116,6 +116,10 @@ model: llama-3.1-8b
 By default, backends are lazily probed for available models on first use. To skip
 probing and use explicit models, specify a `models` list per backend.
 
+The probe is part of the request that needs it: a failure is retried and fallen back
+from (as model `auto`) like the request's own, and the next request probes again.
+`router.resolve()` probes too, once and blocking; `lookup=False` leaves `auto` as it is.
+
 Reserved model names:
 - `auto` — probe backend and pick first available model
 - `default` — use backend's configured `model` (falls back to auto)

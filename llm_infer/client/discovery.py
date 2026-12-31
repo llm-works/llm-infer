@@ -11,6 +11,11 @@ ModelDiscovery handles:
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from collections.abc import Iterator
+from concurrent.futures import Future
+from contextlib import contextmanager, suppress
 from typing import TYPE_CHECKING
 
 from appinfra.dot_dict import DotDict
@@ -25,6 +30,10 @@ if TYPE_CHECKING:
 # - "auto": Probe backend via list_models(), pick first available
 # - "default": Use configured default_model for this backend
 RESERVED_MODEL_NAMES = frozenset({"auto", "default"})
+
+
+class _AbandonedError(Exception):
+    """The call that was asking a backend for its models was cancelled."""
 
 
 class ModelDiscovery:
@@ -61,10 +70,13 @@ class ModelDiscovery:
         self._lg = lg
         self._backends = backends
         self._configs = configs
+        self._lock = threading.Lock()  # guards the four below
         self._model_to_backend: dict[str, str] = {}
         self._backend_models: dict[str, list[str]] = {}
-        self._discovered_backends: set[str] = set()
-        self._auto_cache: dict[str, str | None] = {}
+        # Lookups under way. Sync callers don't wait for an event loop's: on
+        # that loop's own thread they would wait forever
+        self._lookups: dict[str, Future[list[str]]] = {}
+        self._async_lookups: dict[str, Future[list[str]]] = {}
 
         # Pre-populate from config (no probing)
         self._load_from_config()
@@ -80,7 +92,6 @@ class ModelDiscovery:
             config_models: list[str] = config.get("models", [])
             if config_models:
                 self._backend_models[name] = list(config_models)
-                self._discovered_backends.add(name)
             for model in config_models:
                 if model in self._model_to_backend:
                     existing = self._model_to_backend[model]
@@ -95,12 +106,14 @@ class ModelDiscovery:
     @property
     def models(self) -> dict[str, str]:
         """Current model-to-backend mapping (read-only copy)."""
-        return dict(self._model_to_backend)
+        with self._lock:
+            return dict(self._model_to_backend)
 
     @property
     def discovered_backends(self) -> set[str]:
-        """Set of backends that have been probed (read-only copy)."""
-        return set(self._discovered_backends)
+        """Set of backends whose models are known (read-only copy)."""
+        with self._lock:
+            return set(self._backend_models)
 
     # =========================================================================
     # Routing: model → backend
@@ -144,45 +157,31 @@ class ModelDiscovery:
         Returns:
             Resolved model name, or None if no model available.
         """
-        # None or "default" → use configured default
-        if model is None or model == "default":
-            model = default_model
-
-        # "auto" → probe and pick first
-        if model == "auto":
-            return self._resolve_auto(backend_name)
-
-        return model
-
-    def _resolve_auto(self, backend_name: str) -> str | None:
-        """Resolve 'auto' by probing backend for available models.
-
-        Caches the result to avoid repeated probing.
-
-        Args:
-            backend_name: Backend to probe.
-
-        Returns:
-            First available model, or None if no models found.
-        """
-        if backend_name in self._auto_cache:
-            return self._auto_cache[backend_name]
-
+        known = self.known_model(backend_name, model, default_model)
+        if known != "auto":
+            return known
         models = self.get_models_for_backend(backend_name)
-        result = models[0] if models else None
-        self._auto_cache[backend_name] = result
-
-        if result:
-            self._lg.debug(
-                f"resolved 'auto' to '{result}' for backend '{backend_name}'",
-                extra={"available_models": models},
-            )
-        else:
+        if not models:
             self._lg.warning(
                 f"no models found for backend '{backend_name}', 'auto' resolution failed"
             )
+            return None
+        return models[0]
 
-        return result
+    def known_model(
+        self,
+        backend_name: str,
+        model: str | None,
+        default_model: str | None = None,
+    ) -> str | None:
+        """resolve_model() without a probe: "auto" until the models are known."""
+        if model is None or model == "default":
+            model = default_model
+        if model != "auto":
+            return model
+        with self._lock:
+            models = self._backend_models.get(backend_name)
+        return models[0] if models else model
 
     # =========================================================================
     # Probing: lazy model discovery
@@ -195,37 +194,101 @@ class ModelDiscovery:
             name: Backend name.
 
         Returns:
-            List of model IDs available on this backend.
+            List of model IDs available on this backend; empty if it could not
+            be asked, which is logged.
 
         Raises:
             ValueError: If backend name is not known.
         """
         if name not in self._backends:
             raise ValueError(f"Unknown backend: {name}")
-
-        if name not in self._discovered_backends:
-            self._discover_backend(name)
-
-        return list(self._backend_models.get(name, []))
-
-    def _discover_backend(self, name: str) -> None:
-        """Probe a backend for its models."""
-        self._discovered_backends.add(name)
-        backend = self._backends[name]
         try:
-            models = backend.list_models()
-            self._backend_models[name] = models
-            self._lg.debug(
-                f"discovered models from backend '{name}'",
-                extra={"models": models, "count": len(models)},
-            )
-            self._add_models_to_routing(name, models)
+            return list(self.look_up(name))
         except Exception as e:
             self._lg.warning(
                 f"failed to discover models from backend '{name}'",
                 extra={"exception": e},
             )
-            self._backend_models[name] = []
+            return []
+
+    def look_up(self, name: str) -> list[str]:
+        """Return a backend's models, asking it unless they are known.
+
+        Calls made meanwhile share the answer. Only models are kept: after a
+        failure or an empty list the next call asks again.
+
+        Raises:
+            BackendError: If the backend could not be asked.
+        """
+        while True:
+            future, mine = self._join(name, self._lookups)
+            if mine:
+                with self._answering(name, self._lookups, future):
+                    models = self._backends[name].list_models()
+                    future.set_result(self._keep(name, models))
+            with suppress(_AbandonedError):
+                return future.result()
+
+    async def look_up_async(self, name: str) -> list[str]:
+        """look_up() for an event loop, which it does not block."""
+        while True:
+            future, mine = self._join(name, self._async_lookups)
+            if mine:
+                with self._answering(name, self._async_lookups, future):
+                    models = await self._backends[name].list_models_async()
+                    future.set_result(self._keep(name, models))
+            with suppress(_AbandonedError):
+                return await asyncio.wrap_future(future)
+
+    def _join(
+        self, name: str, lookups: dict[str, Future[list[str]]]
+    ) -> tuple[Future[list[str]], bool]:
+        """The backend's answer, and whether the caller is the one to get it."""
+        with self._lock:
+            if name in lookups:
+                return lookups[name], False
+            future: Future[list[str]] = Future()
+            if name in self._backend_models:
+                future.set_result(self._backend_models[name])
+                return future, False
+            # Running, so that a cancelled call doesn't cancel it for the others
+            future.set_running_or_notify_cancel()
+            lookups[name] = future
+            return future, True
+
+    @contextmanager
+    def _answering(
+        self,
+        name: str,
+        lookups: dict[str, Future[list[str]]],
+        future: Future[list[str]],
+    ) -> Iterator[None]:
+        """End the lookup with the block, whose error goes to all who wait."""
+        error: Exception | None = None
+        try:
+            yield
+        except Exception as e:
+            error = e
+        except BaseException:  # cancelled: one of the others is to ask
+            error = _AbandonedError()
+            raise
+        finally:
+            with self._lock:
+                del lookups[name]
+            if error is not None:
+                future.set_exception(error)
+
+    def _keep(self, name: str, models: list[str]) -> list[str]:
+        """Remember the models a backend listed, if any, and route them to it."""
+        self._lg.debug(
+            f"discovered models from backend '{name}'",
+            extra={"models": models, "count": len(models)},
+        )
+        if models:
+            with self._lock:
+                self._backend_models[name] = models
+                self._add_models_to_routing(name, models)
+        return models
 
     def _add_models_to_routing(self, name: str, models: list[str]) -> None:
         """Add discovered models to routing table, skipping conflicts."""
@@ -247,17 +310,18 @@ class ModelDiscovery:
             Complete model-to-backend mapping after discovery.
         """
         for name in self._backends:
-            if name not in self._discovered_backends:
-                self._discover_backend(name)
+            self.get_models_for_backend(name)
         return self.models
 
     def clear_auto_cache(self, backend_name: str | None = None) -> None:
-        """Clear cached auto resolution.
+        """Forget the models a backend listed, so that "auto" asks it again.
 
         Args:
             backend_name: Specific backend to clear, or None for all.
         """
-        if backend_name is not None:
-            self._auto_cache.pop(backend_name, None)
-        else:
-            self._auto_cache.clear()
+        names = list(self._backends) if backend_name is None else [backend_name]
+        with self._lock:
+            for name in names:
+                config = self._configs.get(name)
+                if not (config and config.get("models")):  # configured ones stay
+                    self._backend_models.pop(name, None)

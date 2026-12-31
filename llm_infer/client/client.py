@@ -41,6 +41,7 @@ from ..schemas.openai import ChatCompletionUsage, ReasoningEffort
 from .backends import Backend
 from .base import ChatClient
 from .discovery import ModelDiscovery
+from .errors import BackendTimeoutError
 from .retry import RetryHelper, fire_callback
 from .types import (
     ChatRequest,
@@ -149,19 +150,19 @@ class LLMClient(ChatClient):
         """Model discovery for 'auto'/'default' resolution, if configured."""
         return self._discovery
 
-    def resolve_model(self, model: str | None) -> str | None:
+    def resolve_model(self, model: str | None, *, lookup: bool = True) -> str | None:
         """Resolve model name using discovery or fallback to default_model.
 
         Args:
             model: Model name from request (may be None, 'auto', or 'default').
+            lookup: Ask the backend if 'auto' needs it; False returns 'auto' then.
 
         Returns:
             Resolved model name.
         """
-        if self._discovery is not None:
-            return self._discovery.resolve_model(
-                self._backend.name, model, self._backend.default_model
-            )
+        if (discovery := self._discovery) is not None:
+            resolve = discovery.resolve_model if lookup else discovery.known_model
+            return resolve(self._backend.name, model, self._backend.default_model)
         # Fallback: simple default_model substitution (no 'auto' support)
         return model if model is not None else self._backend.default_model
 
@@ -232,7 +233,7 @@ class LLMClient(ChatClient):
         """
         request = ChatRequest(
             messages=messages,
-            model=self.resolve_model(model),
+            model=self.resolve_model(model, lookup=False),
             system=system,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -285,7 +286,7 @@ class LLMClient(ChatClient):
         """
         request = ChatRequest(
             messages=messages,
-            model=self.resolve_model(model),
+            model=self.resolve_model(model, lookup=False),
             system=system,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -340,7 +341,7 @@ class LLMClient(ChatClient):
         """
         request = ChatRequest(
             messages=messages,
-            model=self.resolve_model(model),
+            model=self.resolve_model(model, lookup=False),
             system=system,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -393,7 +394,7 @@ class LLMClient(ChatClient):
         """
         request = ChatRequest(
             messages=messages,
-            model=self.resolve_model(model),
+            model=self.resolve_model(model, lookup=False),
             system=system,
             temperature=temperature,
             max_tokens=max_tokens,
@@ -454,6 +455,75 @@ class LLMClient(ChatClient):
             },
         )
 
+    # One attempt at a request. The model lookup is part of it, so that a lookup
+    # that fails is logged, retried and fallen back from as a request is.
+
+    def _send(self, request: ChatRequest) -> ChatResponse:
+        """Send a request, its model looked up if need be."""
+        self._find_model(request)
+        return self._backend.chat(request)
+
+    def _send_stream(
+        self, request: ChatRequest, holder: ResponseHolder | None
+    ) -> Iterator[str]:
+        """Stream a request, its model looked up if need be."""
+        self._find_model(request)
+        yield from self._backend.chat_stream(request, holder)
+
+    async def _send_async(self, request: ChatRequest) -> ChatResponse:
+        """Send a request (async), its model looked up if need be."""
+        await self._find_model_async(request)
+        return await self._backend.chat_async(request)
+
+    async def _send_stream_async(
+        self, request: ChatRequest, holder: ResponseHolder | None
+    ) -> AsyncIterator[str]:
+        """Stream a request (async), its model looked up if need be."""
+        await self._find_model_async(request)
+        async for token in self._backend.chat_stream_async(request, holder):
+            yield token
+
+    def _find_model(self, request: ChatRequest) -> None:
+        """Set the model of a request for "auto" to the backend's first."""
+        if self._discovery is None or request.model != "auto":
+            return
+        try:
+            request.model = self._first(self._discovery.look_up(self._backend.name))
+        except Exception as e:
+            self._lookup_failed(request, e)
+
+    async def _find_model_async(self, request: ChatRequest) -> None:
+        """_find_model() for an event loop."""
+        if self._discovery is None or request.model != "auto":
+            return
+        try:
+            models = await self._discovery.look_up_async(self._backend.name)
+            request.model = self._first(models)
+        except Exception as e:
+            self._lookup_failed(request, e)
+
+    def _first(self, models: list[str]) -> str | None:
+        """The first of *models*; without any the backend sends its default."""
+        if models:
+            return models[0]
+        self._lg.warning(
+            "no models found for 'auto'", extra={"backend": self._backend.name}
+        )
+        return None
+
+    def _lookup_failed(self, request: ChatRequest, error: Exception) -> None:
+        """Raise what the request would fail with too; log the rest and go without.
+
+        The rest is a server that answers but has no list, which may take "auto".
+        """
+        if self._retry.is_transient(error) or isinstance(error, BackendTimeoutError):
+            raise error
+        self._lg.warning(
+            "model lookup failed",
+            extra={"backend": self._backend.name, "exception": error},
+        )
+        request.model = None
+
     def _chat(self, request: ChatRequest) -> ChatResponse:
         """Internal: send chat request (sync) with retry."""
         self._lg.debug(
@@ -466,7 +536,7 @@ class LLMClient(ChatClient):
         )
         start_t = start()
         response = self._retry.call(
-            lambda: self._backend.chat(request),
+            lambda: self._send(request),
             request=request,
             callbacks=self._callbacks,
         )
@@ -505,7 +575,7 @@ class LLMClient(ChatClient):
         self._fire_on_request(request)
         try:
             yield from self._retry.stream(
-                lambda: self._backend.chat_stream(request, holder),
+                lambda: self._send_stream(request, holder),
                 request=request,
                 callbacks=self._callbacks,
             )
@@ -531,7 +601,7 @@ class LLMClient(ChatClient):
         )
         start_t = start()
         response = await self._retry.call_async(
-            lambda: self._backend.chat_async(request),
+            lambda: self._send_async(request),
             request=request,
             callbacks=self._callbacks,
         )
@@ -570,7 +640,7 @@ class LLMClient(ChatClient):
         self._fire_on_request(request)
         try:
             async for token in self._retry.stream_async(
-                lambda: self._backend.chat_stream_async(request, holder),
+                lambda: self._send_stream_async(request, holder),
                 request=request,
                 callbacks=self._callbacks,
             ):
