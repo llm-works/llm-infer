@@ -3,6 +3,7 @@
 
 """Unit tests for lazy model discovery."""
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -291,16 +292,50 @@ class TestLookup:
         discovery.clear_auto_cache("b")
         assert discovery.resolve_model("b", "auto") == "configured"
 
-    def test_interrupted_lookup_is_asked_again(
-        self, discovery: ModelDiscovery, backend: MockBackend
+    @pytest.mark.parametrize(
+        ("listed", "cleared", "now", "routes"),
+        [
+            ("k", None, "m", {"m": "z", "n": "a"}),
+            ("m", "a", "m", {"m": "z", "n": "a"}),
+        ],
+        ids=["both", "one"],
+    )
+    def test_clear_auto_cache_routes_anew(
+        self,
+        mock_lg: Logger,
+        listed: str,
+        cleared: str | None,
+        now: str,
+        routes: dict[str, str],
     ) -> None:
-        """A lookup ended by Ctrl-C leaves nothing for later calls to wait on."""
-        with (
-            patch.object(backend, "list_models", side_effect=KeyboardInterrupt),
-            pytest.raises(KeyboardInterrupt),
-        ):
-            discovery.look_up("b")
-        assert discovery.look_up("b") == ["real"]
+        """A model "a" no longer lists goes to "z", which does."""
+        a, z = MockBackend(mock_lg, models=["m"]), MockBackend(mock_lg, models=[listed])
+        discovery = ModelDiscovery(mock_lg, {"a": a, "z": z}, {})
+        assert discovery.discover_all()["m"] == "a"
+        a._models, z._models = ["n"], [now]
+        discovery.clear_auto_cache(cleared)
+        assert discovery.discover_all() == routes
+        assert discovery.get_backend_for_model("m") == "z"
+
+    def test_clear_auto_cache_keeps_configured_routes(self, mock_lg: Logger) -> None:
+        """Those of a models list and those of a default model."""
+        backends = {n: MockBackend(mock_lg, name=n, models=["x"]) for n in "ab"}
+        configs = {"a": DotDict(models=["m"]), "b": DotDict(model="own")}
+        discovery = ModelDiscovery(mock_lg, backends, configs)
+        discovery.discover_all()
+        discovery.clear_auto_cache()
+        assert discovery.models == {"m": "a", "own": "b"}
+
+    @pytest.mark.parametrize("on_a_loop", [False, True])
+    def test_returned_list_is_the_callers(
+        self, discovery: ModelDiscovery, on_a_loop: bool
+    ) -> None:
+        """What they do to it doesn't change what "auto" means."""
+        models = discovery.look_up("b")
+        if on_a_loop:
+            models = asyncio.run(discovery.look_up_async("b"))
+        models.insert(0, "mine")
+        assert discovery.resolve_model("b", "auto") == "real"
 
     def test_request_fails_with_a_lookup_that_times_out(
         self, mock_lg: Logger, discovery: ModelDiscovery, backend: MockBackend
@@ -323,3 +358,18 @@ class TestLookup:
             assert client.chat([]).content == "mock"
         extra = {"backend": "b", "exception": error}
         mock_lg.warning.assert_any_call("model lookup failed", extra=extra)
+
+    @pytest.mark.parametrize("answer", [BackendRequestError("no", 403), [[]]])
+    def test_backend_that_needs_no_list_is_asked_once(
+        self,
+        mock_lg: Logger,
+        discovery: ModelDiscovery,
+        backend: MockBackend,
+        answer: Any,
+    ) -> None:
+        """Whether it refuses the list or has nothing on it; one warning is enough."""
+        client = LLMClient(mock_lg, backend, discovery)
+        with patch.object(backend, "list_models", side_effect=answer) as list_models:
+            assert [client.chat([]).content for _ in range(3)] == ["mock"] * 3
+        assert list_models.call_count == 1
+        assert mock_lg.warning.call_count == 1

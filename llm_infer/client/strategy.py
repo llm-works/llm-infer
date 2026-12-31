@@ -47,7 +47,8 @@ class DecisionType(Enum):
 
     INITIAL = "initial"  # First attempt, preserve requested model
     RETRY_SAME = "retry_same"  # Retry same backend, preserve model
-    FALLBACK = "fallback"  # Different backend, use target's default model
+    # Different backend, always use target's default model
+    FALLBACK = "fallback"
 
 
 @dataclass
@@ -57,7 +58,8 @@ class RoutingContext:
     Passed to strategy.select() so it can make informed decisions.
 
     Attributes:
-        request: The ChatRequest being routed.
+        request: The ChatRequest being routed, its model as asked for: None,
+            "auto" and "default" are resolved for each backend tried.
         backend: Explicit backend requested (highest priority).
         role: Application-defined role (e.g., "exploration", "synthesis").
         metadata: Extensible DotDict for user data and strategy state.
@@ -79,7 +81,8 @@ class RoutingDecision:
             original ChatRequest for this attempt.
         metadata: Decision metadata (reason, markers, etc.).
         decision_type: Type of decision (initial, retry_same, fallback).
-            Determines model resolution behavior.
+            Determines model resolution behavior: FALLBACK replaces the model,
+            the one in updated_request included.
     """
 
     backend: str
@@ -103,7 +106,7 @@ class RoutingResult:
         error: Error if failed, None if success.
         metadata: Result metadata (latency_ms, etc.).
 
-    The request sent is: decision.updated_request or context.request
+    The request sent, with its model resolved, is decision.updated_request.
     """
 
     backend: str

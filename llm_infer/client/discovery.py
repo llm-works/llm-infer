@@ -111,7 +111,7 @@ class ModelDiscovery:
 
     @property
     def discovered_backends(self) -> set[str]:
-        """Set of backends whose models are known (read-only copy)."""
+        """Set of backends not to be asked for their models (read-only copy)."""
         with self._lock:
             return set(self._backend_models)
 
@@ -131,7 +131,8 @@ class ModelDiscovery:
         Returns:
             Backend name if found in routing table, None otherwise.
         """
-        return self._model_to_backend.get(model)
+        with self._lock:
+            return self._model_to_backend.get(model)
 
     # =========================================================================
     # Resolution: "auto"/"default" → actual model
@@ -206,7 +207,7 @@ class ModelDiscovery:
         if name not in self._backends:
             raise ValueError(f"Unknown backend: {name}")
         try:
-            return list(self.look_up(name))
+            return self.look_up(name)
         except Exception as e:
             self._lg.warning(
                 f"failed to discover models from backend '{name}'",
@@ -218,7 +219,8 @@ class ModelDiscovery:
         """Return a backend's models, asking it unless they are known.
 
         Calls made meanwhile share the answer. Only models are kept: after a
-        failure or an empty list the next call asks again.
+        failure or an empty list the next call asks again, until
+        go_without_list().
 
         Raises:
             BackendError: If the backend could not be asked.
@@ -230,7 +232,7 @@ class ModelDiscovery:
                     models = self._backends[name].list_models()
                     future.set_result(self._keep(name, models))
             with suppress(_AbandonedError):
-                return future.result()
+                return list(future.result())
 
     async def look_up_async(self, name: str) -> list[str]:
         """look_up() for an event loop, which it does not block."""
@@ -241,7 +243,8 @@ class ModelDiscovery:
                     models = await self._backends[name].list_models_async()
                     future.set_result(self._keep(name, models))
             with suppress(_AbandonedError):
-                return await asyncio.wrap_future(future)
+                models = await asyncio.wrap_future(future)
+                return list(models)
 
     def _join(
         self, name: str, lookups: dict[str, Future[list[str]]]
@@ -291,7 +294,14 @@ class ModelDiscovery:
             with self._lock:
                 self._backend_models[name] = models
                 self._add_models_to_routing(name, models)
+        else:
+            self._lg.warning("backend lists no models", extra={"backend": name})
         return models
+
+    def go_without_list(self, name: str) -> None:
+        """Take a backend as one that lists no models, and don't ask it again."""
+        with self._lock:
+            self._backend_models.setdefault(name, [])
 
     def _add_models_to_routing(self, name: str, models: list[str]) -> None:
         """Add discovered models to routing table, skipping conflicts."""
@@ -319,12 +329,16 @@ class ModelDiscovery:
     def clear_auto_cache(self, backend_name: str | None = None) -> None:
         """Forget the models a backend listed, so that "auto" asks it again.
 
+        Their routes go too; what the config says stays.
+
         Args:
             backend_name: Specific backend to clear, or None for all.
         """
         names = list(self._backends) if backend_name is None else [backend_name]
         with self._lock:
             for name in names:
-                config = self._configs.get(name)
-                if not (config and config.get("models")):  # configured ones stay
-                    self._backend_models.pop(name, None)
+                self._backend_models.pop(name, None)
+            self._model_to_backend.clear()
+            self._load_from_config()
+            for name, models in self._backend_models.items():
+                self._add_models_to_routing(name, models)

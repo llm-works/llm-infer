@@ -8,11 +8,12 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Callable, Coroutine, Iterator
+from concurrent.futures import Future
+from contextlib import nullcontext
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, TypeVar
 from unittest.mock import MagicMock
 
 import pytest
@@ -34,6 +35,10 @@ USER = [{"role": "user", "content": "hi"}]
 CALLERS = 5
 WAIT_S = 5.0
 """Failure deadline for waits on other threads; passing runs never reach it."""
+LIMIT_S = 2 * WAIT_S
+"""The same for whole calls, which such waits may be part of."""
+
+T = TypeVar("T")
 
 _PATHS = ["chat", "chat_stream", "chat_async", "chat_stream_async"]
 
@@ -54,12 +59,14 @@ class _Server(ThreadingHTTPServer):
         self.gate.set()
         self.asked = threading.Event()  # a lookup has arrived
         self.gate_expired = False
-        self.lists_models = True
+        self.list_status = 200
         self.knows_any = False
         self.chat_status = 200
         self.lookups = 0
         self.names: list[str | None] = []  # the model of each chat request
-        self._thread = threading.Thread(target=self.serve_forever, daemon=True)
+        # Looks for shutdown() every 10 ms; by default close() would wait 0.5 s
+        serve = partial(self.serve_forever, poll_interval=0.01)
+        self._thread = threading.Thread(target=serve, daemon=True)
 
     def listen(self) -> None:
         """Accept connections from now on."""
@@ -93,10 +100,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.asked.set()
         if not self.server.gate.wait(WAIT_S):
             self.server.gate_expired = True
-        if self.server.lists_models:
-            self._reply(200, b'{"data": [{"id": "real"}]}')
-        else:
-            self._reply(404, b"{}")
+        listed = (
+            b'{"data": [{"id": "real"}]}' if self.server.list_status == 200 else b"{}"
+        )
+        self._reply(self.server.list_status, listed)
 
     def do_POST(self) -> None:
         """Answer a chat request, if it names a model there is."""
@@ -146,7 +153,31 @@ async def _collect(client: Any) -> str:
     return "".join([token async for token in client.chat_stream_async(USER)])
 
 
+def _start(call: Callable[[], T]) -> Future[T]:
+    """Run *call* on a daemon thread: one that hangs doesn't hold up the test run."""
+    future: Future[T] = Future()
+
+    def run() -> None:
+        try:
+            future.set_result(call())
+        except Exception as e:
+            future.set_exception(e)
+
+    threading.Thread(target=run, daemon=True).start()
+    return future
+
+
+def _run(main: Coroutine[Any, Any, T]) -> T:
+    """asyncio.run() with a limit."""
+    return asyncio.run(asyncio.wait_for(main, LIMIT_S))
+
+
 def _call(client: Any, path: str) -> str:
+    """Send one request through the named method and return the reply, in time."""
+    return _start(partial(_send, client, path)).result(LIMIT_S)
+
+
+def _send(client: Any, path: str) -> str:
     """Send one request through the named method and return the reply."""
     if path == "chat":
         return str(client.chat(USER).content)
@@ -172,6 +203,21 @@ def test_lookup_is_retried_until_the_server_is_up(server: _Server, path: str) ->
     assert _call(router, path) == "ok"
     assert [type(e) for e in errors] == [BackendUnavailableError]
     assert server.names == ["real"]
+
+
+@pytest.mark.parametrize("path", _PATHS)
+def test_lookup_is_retried_after_a_server_error(server: _Server, path: str) -> None:
+    """A server that is starting may answer 503 for a while."""
+    server.list_status = 503
+    server.listen()
+
+    def on_retry(*_: Any) -> None:
+        server.list_status = 200
+
+    callbacks = LLMCallbacks(on_retry=on_retry)
+    router = _router(server, callbacks, retry={"base": 0.001, "timeout": WAIT_S})
+    assert _call(router, path) == "ok"
+    assert (server.names, server.lookups) == (["real"], 2)
 
 
 @pytest.mark.parametrize("path", _PATHS)
@@ -206,9 +252,8 @@ def test_first_calls_of_several_threads_share_a_lookup(
     """Every thread's call goes out with the server's model."""
     server.listen()
     router = _router(server, _all_started(server))
-    with ThreadPoolExecutor(CALLERS) as pool:
-        calls = [pool.submit(_call, router, path) for _ in range(CALLERS)]
-    assert [call.result() for call in calls] == ["ok"] * CALLERS
+    calls = [_start(partial(_send, router, path)) for _ in range(CALLERS)]
+    assert [call.result(LIMIT_S) for call in calls] == ["ok"] * CALLERS
     assert server.names == ["real"] * CALLERS
     assert server.lookups == 1
 
@@ -222,7 +267,7 @@ def test_first_calls_of_one_loop_share_a_lookup(server: _Server) -> None:
         replies = [router.chat_async(USER) for _ in range(CALLERS)]
         return [reply.content for reply in await asyncio.gather(*replies)]
 
-    assert asyncio.run(calls()) == ["ok"] * CALLERS
+    assert _run(calls()) == ["ok"] * CALLERS
     assert (server.names, server.lookups) == (["real"] * CALLERS, 1)
 
 
@@ -243,7 +288,7 @@ def test_lookup_leaves_the_event_loop_free(server: _Server) -> None:
         server.gate.set()  # from the loop, which a blocking lookup would hold up
         return (await call).content
 
-    assert asyncio.run(main()) == "ok"
+    assert _run(main()) == "ok"
     assert not server.gate_expired
 
 
@@ -274,17 +319,101 @@ def test_cancelled_call_leaves_the_others_their_lookup(
         server.gate.set()
         return (await calls[1 - cancelled]).content
 
-    assert asyncio.run(main()) == "ok"
+    assert _run(main()) == "ok"
     assert (server.names, server.lookups) == (["real"], lookups)
 
 
 @pytest.mark.parametrize("path", _PATHS)
 def test_server_without_a_model_list_is_sent_auto(server: _Server, path: str) -> None:
     """Such a server may take any name."""
-    server.lists_models, server.knows_any = False, True
+    server.list_status, server.knows_any = 404, True
     server.listen()
     assert _call(_router(server), path) == "ok"
     assert server.names == ["auto"]
+
+
+@pytest.mark.parametrize("asked", ["auto", "default"])
+@pytest.mark.parametrize(("configured", "sent"), [(None, "auto"), ("own", "own")])
+def test_request_always_names_a_model(
+    server: _Server, asked: str, configured: str | None, sent: str
+) -> None:
+    """Without a list it is the configured one, or else "auto"."""
+    server.list_status, server.knows_any = 404, True
+    server.listen()
+    _router(server, model=configured).chat(USER, model=asked)
+    assert server.names == [sent]
+
+
+@pytest.mark.parametrize("path", _PATHS)
+@pytest.mark.parametrize("status", [404, 501])
+def test_server_that_needs_no_model_list_is_asked_once(
+    server: _Server, status: int, path: str
+) -> None:
+    """It took a request without one, so later calls go out right away."""
+    server.list_status, server.knows_any = status, True
+    server.listen()
+    router = _router(server)
+    assert [_call(router, path) for _ in range(3)] == ["ok"] * 3
+    assert (server.names, server.lookups) == (["auto"] * 3, 1)
+    router.discovery.clear_auto_cache()
+    assert _call(router, path) == "ok"
+    assert server.lookups == 2
+
+
+@pytest.mark.parametrize("path", _PATHS)
+def test_server_that_refuses_everything_is_asked_again(
+    server: _Server, path: str
+) -> None:
+    """A proxy may answer 404 to all requests until its server is up."""
+    server.list_status = 404
+    server.listen()
+    router = _router(server)
+    with pytest.raises(BackendRequestError):
+        _call(router, path)
+    server.list_status = 200
+    assert _call(router, path) == "ok"
+    assert server.names == ["auto", "real"]
+
+
+def _sends(server: _Server) -> tuple[LLMCallbacks, list[tuple[str, str | None]]]:
+    """Callbacks noting the model around each send; a retry finds the server well."""
+    seen: list[tuple[str, str | None]] = []
+
+    def on_retry(*_: Any) -> None:
+        server.chat_status = 200
+
+    callbacks = LLMCallbacks(
+        on_retry=on_retry,
+        on_before_send=lambda ctx: seen.append(("before", ctx.model)),
+        on_after_send=lambda ctx, _: seen.append(("after", ctx.model)),
+    )
+    return callbacks, seen
+
+
+@pytest.mark.parametrize("path", _PATHS)
+def test_send_callbacks_get_the_name_looked_up(server: _Server, path: str) -> None:
+    """All but the one before the first send, which includes the lookup."""
+    server.chat_status = 503
+    server.listen()
+    callbacks, seen = _sends(server)
+    router = _router(server, callbacks, retry={"base": 0.001, "timeout": WAIT_S})
+    assert _call(router, path) == "ok"
+    assert server.names == ["real", "real"]
+    assert seen[:2] == [("before", "auto"), ("after", "real")]
+    assert seen[2:] == [("before", "real"), ("after", "real")]
+
+
+@pytest.mark.parametrize("path", _PATHS)
+@pytest.mark.parametrize("status", [200, 503])
+def test_send_callbacks_without_retry(server: _Server, status: int, path: str) -> None:
+    """The name looked up is there whether the request succeeds or fails."""
+    server.chat_status = status
+    server.listen()
+    callbacks, seen = _sends(server)
+    outcome = nullcontext() if status == 200 else pytest.raises(BackendRequestError)
+    with outcome:
+        _call(_router(server, callbacks), path)
+    assert seen == [("before", "auto"), ("after", "real")]
 
 
 def test_can_call_does_not_ask_the_server(server: _Server) -> None:
@@ -346,6 +475,20 @@ class TestFallback:
         assert (server.names, backup.names) == (["real"], ["real"])
 
     @pytest.mark.parametrize("path", _PATHS)
+    def test_fallback_goes_by_auto_without_a_list(
+        self,
+        server: _Server,
+        backup: _Server,
+        make: Callable[..., FallbackClient],
+        path: str,
+    ) -> None:
+        """The request fails under the only name there is for its model."""
+        server.list_status, server.chat_status = 404, 500
+        server.listen()
+        assert _call(make({"auto@primary": "real@backup"}), path) == "ok"
+        assert (server.names, backup.names) == (["auto"], ["real"])
+
+    @pytest.mark.parametrize("path", _PATHS)
     def test_strategy_switches_to_the_backups_default_model(
         self, server: _Server, backup: _Server, path: str
     ) -> None:
@@ -378,7 +521,17 @@ def test_lookup_of_a_backend_with_only_the_sync_method() -> None:
     backend.list_models.return_value = ["real"]
     backend.list_models_async = partial(Backend.list_models_async, backend)
     discovery = ModelDiscovery(MagicMock(spec=Logger), {"b": backend}, {})
-    assert asyncio.run(discovery.look_up_async("b")) == ["real"]
+    assert _run(discovery.look_up_async("b")) == ["real"]
+
+
+def test_interrupted_lookup_is_asked_again() -> None:
+    """A lookup ended by Ctrl-C leaves nothing for later calls to wait on."""
+    backend = MagicMock(spec=Backend)
+    backend.list_models.side_effect = [KeyboardInterrupt, ["real"]]
+    discovery = ModelDiscovery(MagicMock(spec=Logger), {"b": backend}, {})
+    with pytest.raises(KeyboardInterrupt):
+        discovery.look_up("b")
+    assert _start(lambda: discovery.look_up("b")).result(LIMIT_S) == ["real"]
 
 
 def test_unknown_model_is_not_looked_up(server: _Server) -> None:

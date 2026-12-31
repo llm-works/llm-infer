@@ -118,6 +118,7 @@ probing and use explicit models, specify a `models` list per backend.
 
 The probe is part of the request that needs it: a failure is retried and fallen back
 from (as model `auto`) like the request's own, and the next request probes again.
+A server without a model list is probed until it has accepted one request.
 `router.resolve()` probes too, once and blocking; `lookup=False` leaves `auto` as it is.
 
 Reserved model names:
@@ -173,7 +174,8 @@ strategy:
 
 When a strategy goes on to another backend after an error, a model named by the caller
 is kept; without one, each backend uses its own default. A decision with
-`decision_type=DecisionType.FALLBACK` uses the new backend's default in either case.
+`decision_type=DecisionType.FALLBACK` uses the new backend's default in either case,
+even if its `updated_request` names a model; to choose the model, leave the type out.
 
 For cross-provider model fallback on transient errors (5xx, 429, timeout,
 unavailable, or no status code), wrap the router with [`FallbackClient`](#cross-provider-fallback)
@@ -227,6 +229,19 @@ bare ref that no backend declares resolves at request time via the router's
 default. Models discovered at runtime (via `list_models()`) are routed
 first-wins. Qualified `model@backend` refs are validated at construction to
 name a configured backend; unknown backends raise `ConfigError`.
+
+#### Fallbacks for the model `auto`
+
+A call with `model="auto"` is looked up in the map as `auto`. One that omits the
+model, on a backend with `model: auto`, is looked up by the name the server gave,
+or as `auto` if it gave none, for example because it is down. Cover both:
+
+```python
+fallbacks = {
+    "llama-3.1-8b@local": "gpt-4o",  # the lookup worked, the request failed
+    "auto@local": "gpt-4o",  # the lookup failed
+}
+```
 
 ### Scripted Backend (no network, no model)
 

@@ -3,6 +3,7 @@
 
 """Unit tests for LLMRouter."""
 
+import dataclasses
 from collections.abc import AsyncIterator, Iterator
 from unittest.mock import MagicMock
 
@@ -554,12 +555,25 @@ class _Script(DefaultStrategy):
         return next(self._decisions, None)
 
 
+class _CoolDown(DefaultStrategy):
+    """Goes on to "b" with the same request at a lower temperature."""
+
+    def on_error(
+        self, router: LLMRouter, result: RoutingResult
+    ) -> RoutingDecision | None:
+        """Change one field of the request, once."""
+        if result.backend == "b":
+            return None
+        cooler = dataclasses.replace(result.context.request, temperature=0.1)
+        return RoutingDecision("b", updated_request=cooler)
+
+
 class TestModelOnBackendSwitch:
     """The model each backend is sent when a strategy goes on to the next."""
 
     @staticmethod
     def _sent(
-        lg: Logger, model: str | None, strategy: _Script
+        lg: Logger, model: str | None, strategy: DefaultStrategy
     ) -> list[tuple[str, ChatRequest]]:
         """Make a call whose every attempt fails; return what each backend got."""
         sent: list[tuple[str, ChatRequest]] = []
@@ -618,6 +632,18 @@ class TestModelOnBackendSwitch:
             ("c", "model-c"),
         ]
 
+    @pytest.mark.parametrize(
+        ("kind", "sent"),
+        [(DecisionType.INITIAL, "chosen"), (DecisionType.FALLBACK, "model-b")],
+    )
+    def test_fallback_replaces_a_model_the_strategy_names(
+        self, mock_lg: Logger, kind: DecisionType, sent: str
+    ) -> None:
+        """A strategy that wants its own model leaves the type out."""
+        chosen = ChatRequest(messages=[], model="chosen")
+        decision = RoutingDecision("b", updated_request=chosen, decision_type=kind)
+        assert self._models(mock_lg, "mine", decision)[1:] == [("b", sent)]
+
     def test_updated_request_is_kept(self, mock_lg: Logger) -> None:
         """What a strategy changes holds for the attempts after it."""
         changed = ChatRequest(messages=[], model="its-own", temperature=0.5)
@@ -628,6 +654,24 @@ class TestModelOnBackendSwitch:
         assert [(n, r.model, r.temperature) for n, r in sent] == [
             ("b", "its-own", 0.5),
             ("c", "its-own", 0.5),
+        ]
+
+    @pytest.mark.parametrize(
+        ("model", "on_a", "on_b"),
+        [
+            (None, "model-a", "model-b"),
+            ("default", "model-a", "model-b"),
+            ("mine", "mine", "mine"),
+        ],
+    )
+    def test_strategy_can_adjust_the_request(
+        self, mock_lg: Logger, model: str | None, on_a: str, on_b: str
+    ) -> None:
+        """A copy of context.request with one field changed keeps the caller's model."""
+        sent = self._sent(mock_lg, model, _CoolDown())
+        assert [(n, r.model, r.temperature) for n, r in sent] == [
+            ("a", on_a, 1.0),
+            ("b", on_b, 0.1),
         ]
 
     def test_strategy_sees_its_own_decision(self, mock_lg: Logger) -> None:

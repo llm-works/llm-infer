@@ -41,7 +41,7 @@ from ..schemas.openai import ChatCompletionUsage, ReasoningEffort
 from .backends import Backend
 from .base import ChatClient
 from .discovery import ModelDiscovery
-from .errors import BackendTimeoutError
+from .errors import BackendRequestError, BackendTimeoutError
 from .retry import RetryHelper, fire_callback
 from .types import (
     ChatRequest,
@@ -460,69 +460,87 @@ class LLMClient(ChatClient):
 
     def _send(self, request: ChatRequest) -> ChatResponse:
         """Send a request, its model looked up if need be."""
-        self._find_model(request)
-        return self._backend.chat(request)
+        found = self._find_model(request)
+        response = self._backend.chat(request)
+        self._accepted(found)
+        return response
 
     def _send_stream(
         self, request: ChatRequest, holder: ResponseHolder | None
     ) -> Iterator[str]:
         """Stream a request, its model looked up if need be."""
-        self._find_model(request)
+        found = self._find_model(request)
         yield from self._backend.chat_stream(request, holder)
+        self._accepted(found)
 
     async def _send_async(self, request: ChatRequest) -> ChatResponse:
         """Send a request (async), its model looked up if need be."""
-        await self._find_model_async(request)
-        return await self._backend.chat_async(request)
+        found = await self._find_model_async(request)
+        response = await self._backend.chat_async(request)
+        self._accepted(found)
+        return response
 
     async def _send_stream_async(
         self, request: ChatRequest, holder: ResponseHolder | None
     ) -> AsyncIterator[str]:
         """Stream a request (async), its model looked up if need be."""
-        await self._find_model_async(request)
+        found = await self._find_model_async(request)
         async for token in self._backend.chat_stream_async(request, holder):
             yield token
+        self._accepted(found)
 
-    def _find_model(self, request: ChatRequest) -> None:
-        """Set the model of a request for "auto" to the backend's first."""
+    def _find_model(self, request: ChatRequest) -> bool:
+        """Set the model of a request for "auto" to the backend's first.
+
+        Returns False if the backend lists none.
+        """
         if self._discovery is None or request.model != "auto":
-            return
+            return True
+        models: list[str] = []
         try:
-            request.model = self._first(self._discovery.look_up(self._backend.name))
+            models = self._discovery.look_up(self._backend.name)
         except Exception as e:
-            self._lookup_failed(request, e)
+            self._lookup_failed(e)
+        request.model = models[0] if models else self._unlisted_model()
+        return bool(models)
 
-    async def _find_model_async(self, request: ChatRequest) -> None:
+    async def _find_model_async(self, request: ChatRequest) -> bool:
         """_find_model() for an event loop."""
         if self._discovery is None or request.model != "auto":
-            return
+            return True
+        models: list[str] = []
         try:
             models = await self._discovery.look_up_async(self._backend.name)
-            request.model = self._first(models)
         except Exception as e:
-            self._lookup_failed(request, e)
+            self._lookup_failed(e)
+        request.model = models[0] if models else self._unlisted_model()
+        return bool(models)
 
-    def _first(self, models: list[str]) -> str | None:
-        """The first of *models*; without any the backend sends its default."""
-        if models:
-            return models[0]
-        self._lg.warning(
-            "no models found for 'auto'", extra={"backend": self._backend.name}
-        )
-        return None
+    def _unlisted_model(self) -> str:
+        """The model to send for "auto" to a backend that lists none."""
+        return self._backend.default_model or "auto"
 
-    def _lookup_failed(self, request: ChatRequest, error: Exception) -> None:
+    def _lookup_failed(self, error: Exception) -> None:
         """Raise what the request would fail with too; log the rest and go without.
 
         The rest is a server that answers but has no list, which may take "auto".
         """
-        if self._retry.is_transient(error) or isinstance(error, BackendTimeoutError):
-            raise error
+        # 501 Not Implemented: a 5xx, but here one that no retry gets past
+        if not (isinstance(error, BackendRequestError) and error.status_code == 501):
+            timed_out = isinstance(error, BackendTimeoutError)
+            if timed_out or self._retry.is_transient(error):
+                raise error
         self._lg.warning(
             "model lookup failed",
             extra={"backend": self._backend.name, "exception": error},
         )
-        request.model = None
+
+    def _accepted(self, found: bool) -> None:
+        """Stop asking a backend for its models once it took a request without."""
+        # Not when the lookup fails: a proxy whose server is still starting may
+        # refuse everything, and the list is there a moment later
+        if not found and self._discovery is not None:
+            self._discovery.go_without_list(self._backend.name)
 
     def _chat(self, request: ChatRequest) -> ChatResponse:
         """Internal: send chat request (sync) with retry."""

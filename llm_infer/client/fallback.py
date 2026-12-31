@@ -210,9 +210,9 @@ class FallbackClient(ChatClient):
     def _failed_key(current_key: str | None, request: ChatRequest) -> str:
         """The key to look up the next fallback by.
 
-        Where the caller omitted the model it is the request's, which the client
-        sets once the backend has named it. Without either it is empty: nothing
-        is found, and the chain exhausts.
+        Where the caller omitted the model it is the request's: for "auto" the
+        name looked up, if any. Without either it is empty: nothing is found, and
+        the chain exhausts.
         """
         return current_key or request.model or ""
 

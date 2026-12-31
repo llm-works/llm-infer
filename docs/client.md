@@ -467,6 +467,11 @@ raise `ConfigError`. Cycles (`A → B → A`) are detected and retried
 round-robin until one succeeds. A backend configured without `retry` falls
 back on its first transient error (a warning is logged at construction).
 
+**Fallbacks for the model `auto`** — a call with `model="auto"` is looked up in the map as
+`auto`. One that omits the model, on a backend with `model: auto`, is looked up by the name the
+server gave, or as `auto` if it gave none, for example because it is down. It takes an entry for
+each to cover both.
+
 ### EmbeddingClient
 
 Wraps an embedding backend and adds retry, callbacks, and client-level
@@ -528,6 +533,9 @@ Token-source semantics:
 `SendContext` carries `attempt`, `retry_reason`, `delay_seconds`, `model`,
 `backend`, and `req_id`. `SendResult` carries `status_code`, `error`, and
 `elapsed_ms`.
+
+With the model `auto`, the first send also looks up the model. Until then `on_request` and
+`on_before_send` get `auto`, and that send's `elapsed_ms` includes the lookup.
 
 ```python
 from llm_infer.client import Factory, LLMCallbacks

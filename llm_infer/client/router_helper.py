@@ -56,9 +56,8 @@ def prepare_routing(
     ctx = build_routing_context(request, backend, role, context)
     decision = get_initial_decision(router, ctx)
     asked = _asked_request(ctx.request, decision)
-    decision = _normalize_decision(router, asked, decision)
-    ctx.request = decision.updated_request or asked
-    return asked, ctx, decision
+    ctx.request = asked
+    return asked, ctx, _normalize_decision(router, asked, decision)
 
 
 def setup_routing(  # cq: max-lines=35
@@ -236,7 +235,6 @@ class FallbackLoop:
         decision: RoutingDecision,
     ) -> None:
         self.router = router
-        self._asked_model = request.model  # resolved anew for each backend
         self.request = decision.updated_request or request
         self.ctx = ctx
         self.decision = decision
@@ -268,11 +266,10 @@ class FallbackLoop:
             self.router, e, self.ctx, self.decision, self._start_time
         )
         if next_decision:
-            request = dataclasses.replace(self.request, model=self._asked_model)
-            asked = _asked_request(request, next_decision)
-            self._asked_model = asked.model
+            # Not from the request sent: its model is the failed backend's
+            asked = _asked_request(self.ctx.request, next_decision)
+            self.ctx.request = asked
             self.decision = _normalize_decision(self.router, asked, next_decision)
             self.request = self.decision.updated_request or asked
-            self.ctx.request = self.request
         else:
             raise e
