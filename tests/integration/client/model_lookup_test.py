@@ -11,6 +11,7 @@ import threading
 from collections.abc import Callable, Coroutine, Iterator
 from concurrent.futures import Future
 from contextlib import nullcontext
+from dataclasses import replace
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, TypeVar
@@ -423,10 +424,13 @@ def test_retry_finds_the_list_of_a_server_now_up(server: _Server, path: str) -> 
         server.list_status = server.chat_status = 200
 
     retry = {"base": 0.001, "timeout": WAIT_S}
-    callbacks = LLMCallbacks(on_retry=on_retry)
+    callbacks, seen = _sends(server)
+    callbacks = replace(callbacks, on_retry=on_retry)
     router = _router(server, callbacks, model="own", retry=retry)
     assert _call(router, path, "auto") == "ok"
     assert server.names == ["own", "real"]
+    assert seen[:2] == [("before", "auto"), ("after", "own")]
+    assert seen[2:] == [("before", "own"), ("after", "real")]
 
 
 def _sends(server: _Server) -> tuple[LLMCallbacks, list[tuple[str, str | None]]]:

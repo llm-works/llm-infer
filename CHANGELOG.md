@@ -57,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Client: with the model `auto`, a model lookup that fails is retried and fallen back from as the
   request is; it was never repeated, and every later call asked for a model named "auto".
   Simultaneous first calls share one lookup, and an async call's no longer blocks the event loop.
-  Until the lookup is done, `on_request` and `on_before_send` get the model `auto`.
+  Before the first send, `on_request` and `on_before_send` get the model `auto`.
 - Client: when a custom routing strategy goes on to another backend, that backend is sent its own
   default model if the caller named none or the decision is a `DecisionType.FALLBACK`; it was sent
   the first backend's.

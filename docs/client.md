@@ -534,8 +534,9 @@ Token-source semantics:
 `backend`, and `req_id`. `SendResult` carries `status_code`, `error`, and
 `elapsed_ms`.
 
-With the model `auto`, the first send also looks up the model. Until then `on_request` and
-`on_before_send` get `auto`, and that send's `elapsed_ms` includes the lookup.
+With the model `auto`, a send first looks up the model, unless it is known; its `elapsed_ms`
+includes that. `on_request` and `on_before_send` get `auto` before the first send and the
+previous attempt's model before a retry. `on_after_send` gets the model sent.
 
 ```python
 from llm_infer.client import Factory, LLMCallbacks

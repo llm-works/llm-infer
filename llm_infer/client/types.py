@@ -228,7 +228,8 @@ class SendContext:
             Values: "rate_limit", "overloaded", "server_error", "unavailable",
             "no_status" (failed without a status code).
         delay_seconds: Backoff delay before this attempt. None for first attempt.
-        model: Model being requested; before the send that looks it up, "auto".
+        model: Model being requested. For "auto", on_before_send gets "auto" at
+            first and the previous attempt's model on a retry.
         backend: Backend name handling the request.
         req_id: Request ID for log correlation.
     """
