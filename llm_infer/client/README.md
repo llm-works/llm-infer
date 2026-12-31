@@ -30,7 +30,7 @@ OpenAI-compatible server (vLLM, Ollama, `llm-infer serve`).
 | Module | Purpose |
 |--------|---------|
 | `strategy.py` | `RoutingStrategy` protocol and core types (`RoutingContext`, `RoutingDecision`, `RoutingResult`, `DecisionType`) |
-| `strategies.py` | Built-in strategy: `DefaultStrategy` (round-robin over enabled backends) |
+| `strategies.py` | Built-in strategy: `DefaultStrategy` (keeps the router's own choice of backend) |
 | `discovery.py` | `ModelDiscovery` — lazy model probing and model-to-backend resolution |
 | `router_helper.py` | Internal helpers for routing loop (setup, success/error handling) |
 
@@ -155,12 +155,13 @@ async with factory.from_config(config) as router:
 
 ### With Strategy
 
-`LLMRouter` resolves each request to a backend via a `RoutingStrategy`. The only
-built-in strategy is `default` (round-robin over enabled backends matching the
-requested model). Custom strategies live in external packages.
+`LLMRouter` sends each request to the backend named in the call, else to the one known
+to serve the requested model, else to the default backend (`default:` in the config, or
+the first enabled one). A `RoutingStrategy` can choose differently. The only built-in
+strategy, `default`, does not; custom strategies live in external packages.
 
 ```yaml
-# Built-in default strategy (round-robin) — also the implicit default
+# Built-in default strategy — the same as no strategy
 strategy:
   type: default
 

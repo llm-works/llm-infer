@@ -61,7 +61,7 @@ from llm_infer.api import Factory, LLMClient, ChatResponse, Backend
 | `ChatRequest` | Dataclass | Request carrier with 8-hex-char `id` for log correlation |
 | `ChatResponse` | Dataclass | Response with content, usage, reasoning, tool_calls, and a `request` backreference |
 | `SendContext` / `SendResult` | Dataclass | HTTP-level context/result passed to `on_before_send`/`on_after_send` |
-| `RoutingStrategy` | Protocol | Custom backend-selection logic; built-in `DefaultStrategy` is round-robin |
+| `RoutingStrategy` | Protocol | Custom backend-selection logic; built-in `DefaultStrategy` keeps the router's own choice |
 | `BackendError` | Exception | Base exception for all backend errors |
 | `BackendUnavailableError` | Exception | Connection failed |
 | `BackendTimeoutError` | Exception | Request timed out |
@@ -388,9 +388,10 @@ class ChatResponse:
 
 Multi-backend router returned by `Factory.from_config()`. Single-backend
 configs (no `backends:` block) are wrapped in a one-entry router so calling
-code gets a consistent surface. Routes each request to a named backend via a
-`RoutingStrategy` (default: round-robin over enabled backends that serve the
-requested model). Model discovery is lazy — backends are probed on first use.
+code gets a consistent surface. Each request goes to the backend named in the
+call, else to the one known to serve the requested model, else to the default
+backend (`default:` in the config, or the first enabled one); requests are not
+spread over backends. Model discovery is lazy — backends are probed on first use.
 
 ```python
 router = Factory(lg).from_config(config)
@@ -413,9 +414,10 @@ router.default  # default backend name
 router.models  # Mapping[str, str] (model -> backend)
 ```
 
-Custom routing strategies (weighted, latency-aware, etc.) implement the
-`RoutingStrategy` protocol and are wired via `strategy: {factory: myapp.routing}`
-in config. The built-in `DefaultStrategy` covers round-robin.
+Custom routing strategies (round-robin, weighted, latency-aware, etc.) implement
+the `RoutingStrategy` protocol and are wired via `strategy: {factory: myapp.routing}`
+in config. The built-in `DefaultStrategy` keeps the choice described above and does
+not go on to another backend after an error.
 
 ### FallbackClient
 
