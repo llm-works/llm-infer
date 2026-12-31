@@ -360,6 +360,27 @@ def test_server_that_needs_no_model_list_is_asked_once(
     assert server.lookups == 2
 
 
+@pytest.mark.parametrize("on_a_loop", [False, True])
+def test_stream_left_early_has_been_accepted(server: _Server, on_a_loop: bool) -> None:
+    """Its first token shows that the server needs no model list."""
+    server.list_status, server.knows_any = 404, True
+    server.listen()
+    router = _router(server)
+
+    def first_token() -> str:
+        return next(iter(router.chat_stream(USER)))
+
+    async def first_token_async() -> str:
+        return await anext(aiter(router.chat_stream_async(USER)))
+
+    for _ in range(3):
+        if on_a_loop:
+            assert _run(first_token_async()) == "ok"
+        else:
+            assert _start(first_token).result(LIMIT_S) == "ok"
+    assert (server.names, server.lookups) == (["auto"] * 3, 1)
+
+
 @pytest.mark.parametrize("path", _PATHS)
 def test_server_that_refuses_everything_is_asked_again(
     server: _Server, path: str

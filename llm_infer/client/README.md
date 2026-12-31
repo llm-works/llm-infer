@@ -119,6 +119,11 @@ probing and use explicit models, specify a `models` list per backend.
 The probe is part of the request that needs it: a failure is retried and fallen back
 from (as model `auto`) like the request's own, and the next request probes again.
 A server without a model list is probed until it has accepted one request.
+
+A server error (5xx, except 501) is taken to mean that the server is down or starting. With
+`retry` configured, the probe is repeated until `retry.timeout`, by default without limit.
+A server that always answers `/models` that way needs a `model` or `models` in its config.
+
 `router.resolve()` probes too, once and blocking; `lookup=False` leaves `auto` as it is.
 
 Reserved model names:

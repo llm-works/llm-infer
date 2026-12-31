@@ -61,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Client: when a custom routing strategy goes on to another backend, that backend is sent its own
   default model if the caller named none or the decision is a `DecisionType.FALLBACK`; it was sent
   the first backend's.
+- Client: a routing strategy finds the model as the caller asked for it (`None` if it named none)
+  in `context.request`, also in `on_error()` and `on_result()`; it was the resolved one. The model
+  sent is in `decision.updated_request`.
 - Client: the model `default` means `auto` for a backend without a configured `model`, as
   documented; the request went out without a model.
 

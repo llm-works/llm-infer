@@ -674,6 +674,37 @@ class TestModelOnBackendSwitch:
             ("b", on_b, 0.1),
         ]
 
+    @pytest.mark.parametrize(
+        ("asked", "on_a", "on_b"),
+        [
+            (None, "model-a", "model-b"),
+            ("default", "model-a", "model-b"),
+            ("mine", "mine", "mine"),
+        ],
+    )
+    def test_strategy_finds_both_models(
+        self, mock_lg: Logger, asked: str | None, on_a: str, on_b: str
+    ) -> None:
+        """The one asked for and the one sent; "a" fails and "b" answers."""
+        seen: list[tuple[str | None, str | None]] = []
+
+        def note(_: LLMRouter, result: RoutingResult) -> RoutingDecision | None:
+            sent = result.decision.updated_request
+            assert sent is not None
+            seen.append((result.context.request.model, sent.model))
+            return RoutingDecision("b") if result.error else None
+
+        a = MockBackend(mock_lg, "a", default_model="model-a")
+        a.chat = MagicMock(side_effect=BackendUnavailableError("down"))
+        answer = [ChatResponse(content="ok")]
+        b = MockBackend(mock_lg, "b", default_model="model-b", responses=answer)
+        discovery = ModelDiscovery(mock_lg, {"a": a, "b": b}, {})
+        clients = {x.name: LLMClient(mock_lg, x, discovery) for x in (a, b)}
+        strategy = MagicMock(spec=DefaultStrategy, on_error=note, on_result=note)
+        strategy.select.return_value = None
+        LLMRouter(mock_lg, clients, "a", discovery, strategy).chat([], model=asked)
+        assert seen == [(asked, on_a), (asked, on_b)]
+
     def test_strategy_sees_its_own_decision(self, mock_lg: Logger) -> None:
         """RoutingResult.decision has the type the strategy gave it."""
         strategy = _Script(RoutingDecision("b", decision_type=DecisionType.FALLBACK))

@@ -470,8 +470,12 @@ class LLMClient(ChatClient):
     ) -> Iterator[str]:
         """Stream a request, its model looked up if need be."""
         found = self._find_model(request)
-        yield from self._backend.chat_stream(request, holder)
-        self._accepted(found)
+        tokens = self._backend.chat_stream(request, holder)
+        first = next(tokens, None)
+        self._accepted(found)  # the caller may not read on
+        if first is not None:
+            yield first
+            yield from tokens
 
     async def _send_async(self, request: ChatRequest) -> ChatResponse:
         """Send a request (async), its model looked up if need be."""
@@ -485,9 +489,13 @@ class LLMClient(ChatClient):
     ) -> AsyncIterator[str]:
         """Stream a request (async), its model looked up if need be."""
         found = await self._find_model_async(request)
-        async for token in self._backend.chat_stream_async(request, holder):
-            yield token
-        self._accepted(found)
+        tokens = self._backend.chat_stream_async(request, holder)
+        first = await anext(tokens, None)
+        self._accepted(found)  # the caller may not read on
+        if first is not None:
+            yield first
+            async for token in tokens:
+                yield token
 
     def _find_model(self, request: ChatRequest) -> bool:
         """Set the model of a request for "auto" to the backend's first.
