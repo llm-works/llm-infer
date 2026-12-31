@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -305,7 +305,7 @@ class TestRateLimiter:
     @pytest.mark.asyncio
     async def test_slot_acquired_before_each_request_including_retry(self) -> None:
         rl = Mock()
-        rl.next = Mock(return_value=0.0)
+        rl.anext = AsyncMock(return_value=0.0)
         retry = RetryConfig(base=0.001, factor=1.0, max_delay=0.01, timeout=5.0)
         backend, recorder, _ = _make_backend(
             [
@@ -318,8 +318,8 @@ class TestRateLimiter:
             rate_limiter=rl,
         )
         await backend.cache_create(model="m", system="s", user_text="u", ttl_seconds=60)
-        # RateLimiter.next() is called before each HTTP attempt — one per try.
-        assert rl.next.call_count == 2
+        # RateLimiter.anext() is awaited before each HTTP attempt — one per try.
+        assert rl.anext.await_count == 2
         assert len(recorder.requests) == 2
 
 

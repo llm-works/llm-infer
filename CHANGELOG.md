@@ -52,6 +52,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   twice, unless a stream has opened); an error inside a stream has its type's status, not 200.
 - Callbacks: `SendContext.retry_reason` is `no_status`, not `timeout`, after a failure without a
   status code.
+- Client: cancelling an async call that waits for its rate limit ends the wait at once and frees its
+  slot; it kept a thread asleep until the slot came, which also held up the program's exit.
+- Client: with the model `auto`, a model lookup that fails is retried and fallen back from as the
+  request is; it was never repeated, and every later call asked for a model named "auto".
+  Simultaneous first calls share one lookup, and an async call's no longer blocks the event loop.
+  Before the first send, `on_request` and `on_before_send` get the model `auto`.
+- Client: when a custom routing strategy goes on to another backend, that backend is sent its own
+  default model if the caller named none or the decision is a `DecisionType.FALLBACK`; it was sent
+  the first backend's.
+- Client: a routing strategy finds in `context.request` the model asked for by the caller or by its
+  own last decision (`None` after a `FALLBACK`), also in `on_error()` and `on_result()`; it was the
+  resolved one. The model sent is in `decision.updated_request`.
+- Client: the model `default` means `auto` for a backend without a configured `model`, as
+  documented; the request went out without a model.
 
 ## [0.9.0] - 2026-11-11
 

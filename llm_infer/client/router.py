@@ -176,6 +176,8 @@ class LLMRouter(ChatClient):
         self,
         model: str | None = None,
         backend: str | None = None,
+        *,
+        lookup: bool = True,
     ) -> ResolvedTarget:
         """Resolve which backend and model will be used for a request.
 
@@ -191,11 +193,12 @@ class LLMRouter(ChatClient):
             3. Default backend
 
         Reserved model names ('auto', 'default') are resolved by the target
-        client's ModelResolver. This method will probe the backend if needed.
+        client. This method will probe the backend if needed.
 
         Args:
             model: Model to use (for routing and as the resolved model).
             backend: Explicit backend name (highest priority).
+            lookup: False leaves 'auto' as it is rather than probe, which blocks.
 
         Returns:
             ResolvedTarget with resolved backend name and model.
@@ -207,7 +210,7 @@ class LLMRouter(ChatClient):
         client = self._clients[backend_name]
 
         # Use client's resolver to resolve "auto"/"default"
-        resolved_model = client.resolve_model(model)
+        resolved_model = client.resolve_model(model, lookup=lookup)
 
         return ResolvedTarget(backend=backend_name, model=resolved_model)
 
@@ -269,8 +272,7 @@ class LLMRouter(ChatClient):
         Raises:
             ValueError: If explicit backend is not found.
         """
-        resolved = self.resolve(model=model, backend=backend)
-        return self._clients[resolved.backend]
+        return self._clients[self._resolve_backend(model, backend)]
 
     def can_call(self, model: str | None = None, backend: str | None = None) -> bool:
         """Check if a call is allowed for the specified backend (non-blocking).

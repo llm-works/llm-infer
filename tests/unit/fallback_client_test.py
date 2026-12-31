@@ -93,7 +93,9 @@ class TestFallbackClientLogging:
         router = MagicMock()
 
         # resolve() returns ResolvedTarget with model and backend
-        def mock_resolve(model: str | None = None, backend: str | None = None):
+        def mock_resolve(
+            model: str | None = None, backend: str | None = None, *, lookup: bool
+        ):
             return ResolvedTarget(
                 model=model or "default-model", backend="test-backend"
             )
@@ -322,7 +324,9 @@ class TestFallbackOnRateLimitAllPaths:
         """Create a mock router with resolve and get_client methods."""
         router = MagicMock()
 
-        def mock_resolve(model: str | None = None, backend: str | None = None):
+        def mock_resolve(
+            model: str | None = None, backend: str | None = None, *, lookup: bool
+        ):
             return ResolvedTarget(
                 model=model or "default-model", backend="test-backend"
             )
@@ -658,7 +662,7 @@ class TestQualifiedRouting:
                 model_to_backend.setdefault(m, backend)
 
         def resolve(
-            model: str | None = None, backend: str | None = None
+            model: str | None = None, backend: str | None = None, *, lookup: bool
         ) -> ResolvedTarget:
             if backend is not None:
                 return ResolvedTarget(model=model, backend=backend)

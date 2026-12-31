@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any, TypeVar
@@ -228,8 +229,7 @@ class RetryHelper(RetryBase):
     def _send_context(
         self,
         attempt: int,
-        model: str | None,
-        req_id: str | None,
+        request: ChatRequest | None,
         last_error: BackendUnavailableError | BackendRequestError | None = None,
         last_delay: float | None = None,
     ) -> SendContext:
@@ -238,9 +238,9 @@ class RetryHelper(RetryBase):
             attempt=attempt,
             retry_reason=_retry_reason(last_error) if last_error else None,
             delay_seconds=last_delay,
-            model=model,
+            model=request.model if request else None,
             backend=self._provider,
-            req_id=req_id,
+            req_id=request.id if request else None,
         )
 
     def _on_after_send(
@@ -248,9 +248,12 @@ class RetryHelper(RetryBase):
         callbacks: LLMCallbacks | None,
         ctx: SendContext,
         start: float,
+        request: ChatRequest | None,
         error: Exception | None = None,
     ) -> None:
         """Fire on_after_send callback with timing."""
+        if request:  # the send looks up the model "auto"
+            ctx = dataclasses.replace(ctx, model=request.model)
         elapsed_ms = (time.monotonic() - start) * 1000
         status_code = 200 if error is None else None
         if isinstance(error, BackendRequestError):
@@ -328,18 +331,16 @@ class RetryHelper(RetryBase):
         callbacks: LLMCallbacks | None,
     ) -> T:
         """Execute without retry, firing callbacks."""
-        req_id = request.id if request else None
-        model = request.model if request else None
-        ctx = self._send_context(1, model, req_id)
+        ctx = self._send_context(1, request)
         _fire_on_before_send(self._lg, callbacks, ctx)
         start = time.monotonic()
         try:
             result = fn()
-            self._on_after_send(callbacks, ctx, start)
+            self._on_after_send(callbacks, ctx, start, request)
             _fire_response(self._lg, callbacks, request, result)
             return result
         except Exception as e:
-            self._on_after_send(callbacks, ctx, start, e)
+            self._on_after_send(callbacks, ctx, start, request, e)
             _fire_error(self._lg, callbacks, request, e)
             raise
 
@@ -353,21 +354,19 @@ class RetryHelper(RetryBase):
     ) -> T:
         """Execute with retry loop, firing callbacks."""
         backoff, t0 = self.create_backoff(retry), time.monotonic()
-        req_id = request.id if request else None
-        model = request.model if request else None
         last_err: BackendUnavailableError | BackendRequestError | None = None
         last_dly: float | None = None
         while True:
-            ctx = self._send_context(retry_count + 1, model, req_id, last_err, last_dly)
+            ctx = self._send_context(retry_count + 1, request, last_err, last_dly)
             _fire_on_before_send(self._lg, callbacks, ctx)
             start = time.monotonic()
             try:
                 result = fn()
-                self._on_after_send(callbacks, ctx, start)
+                self._on_after_send(callbacks, ctx, start, request)
                 _fire_response(self._lg, callbacks, request, result)
                 return result
             except (BackendUnavailableError, BackendRequestError) as e:
-                self._on_after_send(callbacks, ctx, start, e)
+                self._on_after_send(callbacks, ctx, start, request, e)
                 dly = self._retry_delay(e, backoff, retry, t0)
                 if dly is None:
                     _fire_error(self._lg, callbacks, request, e)
@@ -376,7 +375,7 @@ class RetryHelper(RetryBase):
                 last_err, last_dly = e, dly
                 self._prep_retry(e, dly, retry_count, callbacks, request)
             except Exception as e:
-                self._on_after_send(callbacks, ctx, start, e)
+                self._on_after_send(callbacks, ctx, start, request, e)
                 _fire_error(self._lg, callbacks, request, e)
                 raise
 
@@ -405,18 +404,16 @@ class RetryHelper(RetryBase):
         callbacks: LLMCallbacks | None,
     ) -> T:
         """Execute without retry, firing callbacks (async)."""
-        req_id = request.id if request else None
-        model = request.model if request else None
-        ctx = self._send_context(1, model, req_id)
+        ctx = self._send_context(1, request)
         _fire_on_before_send(self._lg, callbacks, ctx)
         start = time.monotonic()
         try:
             result = await fn()
-            self._on_after_send(callbacks, ctx, start)
+            self._on_after_send(callbacks, ctx, start, request)
             _fire_response(self._lg, callbacks, request, result)
             return result
         except Exception as e:
-            self._on_after_send(callbacks, ctx, start, e)
+            self._on_after_send(callbacks, ctx, start, request, e)
             _fire_error(self._lg, callbacks, request, e)
             raise
 
@@ -430,21 +427,19 @@ class RetryHelper(RetryBase):
     ) -> T:
         """Execute with retry loop, firing callbacks (async)."""
         backoff, t0 = self.create_backoff(retry), time.monotonic()
-        req_id = request.id if request else None
-        model = request.model if request else None
         last_err: BackendUnavailableError | BackendRequestError | None = None
         last_dly: float | None = None
         while True:
-            ctx = self._send_context(retry_count + 1, model, req_id, last_err, last_dly)
+            ctx = self._send_context(retry_count + 1, request, last_err, last_dly)
             _fire_on_before_send(self._lg, callbacks, ctx)
             start = time.monotonic()
             try:
                 result = await fn()
-                self._on_after_send(callbacks, ctx, start)
+                self._on_after_send(callbacks, ctx, start, request)
                 _fire_response(self._lg, callbacks, request, result)
                 return result
             except (BackendUnavailableError, BackendRequestError) as e:
-                self._on_after_send(callbacks, ctx, start, e)
+                self._on_after_send(callbacks, ctx, start, request, e)
                 dly = self._retry_delay(e, backoff, retry, t0)
                 if dly is None:
                     _fire_error(self._lg, callbacks, request, e)
@@ -453,7 +448,7 @@ class RetryHelper(RetryBase):
                 last_err, last_dly = e, dly
                 await self._prep_retry_async(e, dly, retry_count, callbacks, request)
             except Exception as e:
-                self._on_after_send(callbacks, ctx, start, e)
+                self._on_after_send(callbacks, ctx, start, request, e)
                 _fire_error(self._lg, callbacks, request, e)
                 raise
 
@@ -494,36 +489,32 @@ class RetryHelper(RetryBase):
         (stream_async).
         """
         retry = self._ctx.retry
-        req_id = request.id if request else None
-        model = request.model if request else None
-
         if retry is None:
-            yield from self._stream_no_retry(fn, model, req_id, callbacks)
+            yield from self._stream_no_retry(fn, request, callbacks)
             return
 
-        yield from self._stream_with_retry(fn, request, model, req_id, callbacks, retry)
+        yield from self._stream_with_retry(fn, request, callbacks, retry)
 
     def _stream_no_retry(
         self,
         fn: Callable[[], Iterator[str]],
-        model: str | None,
-        req_id: str | None,
+        request: ChatRequest | None,
         callbacks: LLMCallbacks | None,
     ) -> Iterator[str]:
         """Stream without retry, firing send callbacks."""
-        ctx = self._send_context(1, model, req_id)
+        ctx = self._send_context(1, request)
         _fire_on_before_send(self._lg, callbacks, ctx)
         start = time.monotonic()
         try:
             it = fn()
             first = next(it)
         except StopIteration:
-            self._on_after_send(callbacks, ctx, start)
+            self._on_after_send(callbacks, ctx, start, request)
             return
         except Exception as e:
-            self._on_after_send(callbacks, ctx, start, e)
+            self._on_after_send(callbacks, ctx, start, request, e)
             raise
-        self._on_after_send(callbacks, ctx, start)
+        self._on_after_send(callbacks, ctx, start, request)
         yield first
         yield from it
 
@@ -531,8 +522,6 @@ class RetryHelper(RetryBase):
         self,
         fn: Callable[[], Iterator[str]],
         request: ChatRequest | None,
-        model: str | None,
-        req_id: str | None,
         callbacks: LLMCallbacks | None,
         retry: RetryConfig,
     ) -> Iterator[str]:
@@ -541,17 +530,17 @@ class RetryHelper(RetryBase):
         last_err: BackendUnavailableError | BackendRequestError | None = None
         last_dly: float | None = None
         while True:
-            ctx = self._send_context(retry_count + 1, model, req_id, last_err, last_dly)
+            ctx = self._send_context(retry_count + 1, request, last_err, last_dly)
             _fire_on_before_send(self._lg, callbacks, ctx)
             start = time.monotonic()
             try:
                 it = fn()
                 first = next(it)
             except StopIteration:
-                self._on_after_send(callbacks, ctx, start)
+                self._on_after_send(callbacks, ctx, start, request)
                 return
             except (BackendUnavailableError, BackendRequestError) as e:
-                self._on_after_send(callbacks, ctx, start, e)
+                self._on_after_send(callbacks, ctx, start, request, e)
                 dly = self._stream_retry_delay(e, backoff, retry, t0)
                 if dly is None:
                     raise
@@ -559,9 +548,9 @@ class RetryHelper(RetryBase):
                 self._prep_retry(e, dly, retry_count, callbacks, request)
                 continue
             except Exception as e:
-                self._on_after_send(callbacks, ctx, start, e)
+                self._on_after_send(callbacks, ctx, start, request, e)
                 raise
-            self._on_after_send(callbacks, ctx, start)
+            self._on_after_send(callbacks, ctx, start, request)
             yield first
             yield from it
             return
@@ -580,42 +569,34 @@ class RetryHelper(RetryBase):
         abort signal racing the stream task) propagates promptly.
         """
         retry = self._ctx.retry
-        req_id = request.id if request else None
-        model = request.model if request else None
-
         if retry is None:
-            async for token in self._stream_no_retry_async(
-                fn, model, req_id, callbacks
-            ):
+            async for token in self._stream_no_retry_async(fn, request, callbacks):
                 yield token
             return
 
-        async for token in self._stream_with_retry_async(
-            fn, request, model, req_id, callbacks, retry
-        ):
+        async for token in self._stream_with_retry_async(fn, request, callbacks, retry):
             yield token
 
     async def _stream_no_retry_async(
         self,
         fn: Callable[[], AsyncIterator[str]],
-        model: str | None,
-        req_id: str | None,
+        request: ChatRequest | None,
         callbacks: LLMCallbacks | None,
     ) -> AsyncIterator[str]:
         """Async stream without retry, firing send callbacks."""
-        ctx = self._send_context(1, model, req_id)
+        ctx = self._send_context(1, request)
         _fire_on_before_send(self._lg, callbacks, ctx)
         start = time.monotonic()
         try:
             it = fn()
             first = await anext(it)
         except StopAsyncIteration:
-            self._on_after_send(callbacks, ctx, start)
+            self._on_after_send(callbacks, ctx, start, request)
             return
         except Exception as e:
-            self._on_after_send(callbacks, ctx, start, e)
+            self._on_after_send(callbacks, ctx, start, request, e)
             raise
-        self._on_after_send(callbacks, ctx, start)
+        self._on_after_send(callbacks, ctx, start, request)
         yield first
         async for token in it:
             yield token
@@ -624,8 +605,6 @@ class RetryHelper(RetryBase):
         self,
         fn: Callable[[], AsyncIterator[str]],
         request: ChatRequest | None,
-        model: str | None,
-        req_id: str | None,
         callbacks: LLMCallbacks | None,
         retry: RetryConfig,
     ) -> AsyncIterator[str]:
@@ -634,17 +613,17 @@ class RetryHelper(RetryBase):
         last_err: BackendUnavailableError | BackendRequestError | None = None
         last_dly: float | None = None
         while True:
-            ctx = self._send_context(retry_count + 1, model, req_id, last_err, last_dly)
+            ctx = self._send_context(retry_count + 1, request, last_err, last_dly)
             _fire_on_before_send(self._lg, callbacks, ctx)
             start = time.monotonic()
             try:
                 it = fn()
                 first = await anext(it)
             except StopAsyncIteration:
-                self._on_after_send(callbacks, ctx, start)
+                self._on_after_send(callbacks, ctx, start, request)
                 return
             except (BackendUnavailableError, BackendRequestError) as e:
-                self._on_after_send(callbacks, ctx, start, e)
+                self._on_after_send(callbacks, ctx, start, request, e)
                 dly = self._stream_retry_delay(e, backoff, retry, t0)
                 if dly is None:
                     raise
@@ -652,9 +631,9 @@ class RetryHelper(RetryBase):
                 await self._prep_retry_async(e, dly, retry_count, callbacks, request)
                 continue
             except Exception as e:
-                self._on_after_send(callbacks, ctx, start, e)
+                self._on_after_send(callbacks, ctx, start, request, e)
                 raise
-            self._on_after_send(callbacks, ctx, start)
+            self._on_after_send(callbacks, ctx, start, request)
             yield first
             async for token in it:
                 yield token

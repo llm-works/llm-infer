@@ -228,7 +228,8 @@ class SendContext:
             Values: "rate_limit", "overloaded", "server_error", "unavailable",
             "no_status" (failed without a status code).
         delay_seconds: Backoff delay before this attempt. None for first attempt.
-        model: Model being requested.
+        model: Model being requested. For "auto", on_before_send gets "auto" at
+            first and the previous attempt's model on a retry.
         backend: Backend name handling the request.
         req_id: Request ID for log correlation.
     """
@@ -249,7 +250,8 @@ class SendResult:
         status_code: HTTP status code, or None if the failure has none (connection,
             timeout, unreadable reply, unknown error in a stream).
         error: Exception if the request failed, None on success.
-        elapsed_ms: Time from send to response headers (or error).
+        elapsed_ms: Time from send to response headers (or error), the lookup of
+            the model "auto" included.
     """
 
     status_code: int | None

@@ -3,14 +3,22 @@
 
 """Unit tests for lazy model discovery."""
 
+import asyncio
 from collections.abc import AsyncIterator, Iterator
-from unittest.mock import MagicMock
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
+from appinfra.dot_dict import DotDict
 from appinfra.log import Logger
 
-from llm_infer.client import ModelConflictError, ModelDiscovery
+from llm_infer.client import LLMClient, ModelConflictError, ModelDiscovery
 from llm_infer.client.backends import Backend, BackendContext
+from llm_infer.client.errors import (
+    BackendRequestError,
+    BackendTimeoutError,
+    BackendUnavailableError,
+)
 from llm_infer.client.types import ChatRequest, ChatResponse, ResponseHolder
 
 
@@ -222,3 +230,146 @@ class TestModelDiscovery:
 
         # models list should win - backend2's default model is skipped
         assert discovery.get_backend_for_model("shared-model") == "backend1"
+
+
+class TestLookup:
+    """What a lookup keeps, and what a request does without its answer."""
+
+    @pytest.fixture
+    def backend(self, mock_lg: Logger) -> MockBackend:
+        """A backend for the model "auto" that lists the model "real"."""
+        return MockBackend(mock_lg, name="b", models=["real"], default_model="auto")
+
+    @pytest.fixture
+    def discovery(self, mock_lg: Logger, backend: MockBackend) -> ModelDiscovery:
+        """Discovery over that backend."""
+        return ModelDiscovery(mock_lg, {"b": backend}, {"b": DotDict(model="auto")})
+
+    def test_known_model_does_not_probe(
+        self, discovery: ModelDiscovery, backend: MockBackend
+    ) -> None:
+        """ "auto" stays as it is until the backend has listed its models."""
+        assert discovery.known_model("b", None, "auto") == "auto"
+        assert not backend._list_models_called
+        assert discovery.resolve_model("b", "auto") == "real"
+        assert discovery.known_model("b", "default", "auto") == "real"
+        assert discovery.known_model("b", "other", "auto") == "other"
+
+    def test_default_is_auto_without_a_configured_model(
+        self, discovery: ModelDiscovery
+    ) -> None:
+        """Omitting the model is not: the server then uses its own default."""
+        assert discovery.known_model("b", "default") == "auto"
+        assert discovery.resolve_model("b", "default") == "real"
+        assert discovery.resolve_model("b", "default", "configured") == "configured"
+        assert discovery.resolve_model("b", None) is None
+
+    @pytest.mark.parametrize("answer", [BackendUnavailableError("down"), [[]]])
+    def test_only_models_are_kept(
+        self, discovery: ModelDiscovery, backend: MockBackend, answer: Any
+    ) -> None:
+        """After a failure or an empty list the backend is asked again."""
+        with patch.object(backend, "list_models", side_effect=answer):
+            assert discovery.resolve_model("b", "auto") is None
+        assert discovery.discovered_backends == set()
+        assert discovery.resolve_model("b", "auto") == "real"
+
+    def test_clear_auto_cache_asks_again(
+        self, discovery: ModelDiscovery, backend: MockBackend
+    ) -> None:
+        """The next "auto" gets what the backend lists by then."""
+        assert discovery.resolve_model("b", "auto") == "real"
+        backend._models = ["new"]
+        assert discovery.resolve_model("b", "auto") == "real"
+        discovery.clear_auto_cache()
+        assert discovery.resolve_model("b", "auto") == "new"
+
+    def test_clear_auto_cache_keeps_configured_models(self, mock_lg: Logger) -> None:
+        """A backend with a models list in its config is never asked."""
+        backend = MockBackend(mock_lg, models=["listed"])
+        config = DotDict(models=["configured"])
+        discovery = ModelDiscovery(mock_lg, {"b": backend}, {"b": config})
+        discovery.clear_auto_cache("b")
+        assert discovery.resolve_model("b", "auto") == "configured"
+
+    @pytest.mark.parametrize(
+        ("listed", "cleared", "now", "routes"),
+        [
+            ("k", None, "m", {"m": "z", "n": "a"}),
+            ("m", "a", "m", {"m": "z", "n": "a"}),
+        ],
+        ids=["both", "one"],
+    )
+    def test_clear_auto_cache_routes_anew(
+        self,
+        mock_lg: Logger,
+        listed: str,
+        cleared: str | None,
+        now: str,
+        routes: dict[str, str],
+    ) -> None:
+        """A model "a" no longer lists goes to "z", which does."""
+        a, z = MockBackend(mock_lg, models=["m"]), MockBackend(mock_lg, models=[listed])
+        discovery = ModelDiscovery(mock_lg, {"a": a, "z": z}, {})
+        assert discovery.discover_all()["m"] == "a"
+        a._models, z._models = ["n"], [now]
+        discovery.clear_auto_cache(cleared)
+        assert discovery.discover_all() == routes
+        assert discovery.get_backend_for_model("m") == "z"
+
+    def test_clear_auto_cache_keeps_configured_routes(self, mock_lg: Logger) -> None:
+        """Those of a models list and those of a default model."""
+        backends = {n: MockBackend(mock_lg, name=n, models=["x"]) for n in "ab"}
+        configs = {"a": DotDict(models=["m"]), "b": DotDict(model="own")}
+        discovery = ModelDiscovery(mock_lg, backends, configs)
+        discovery.discover_all()
+        discovery.clear_auto_cache()
+        assert discovery.models == {"m": "a", "own": "b"}
+
+    @pytest.mark.parametrize("on_a_loop", [False, True])
+    def test_returned_list_is_the_callers(
+        self, discovery: ModelDiscovery, on_a_loop: bool
+    ) -> None:
+        """What they do to it doesn't change what "auto" means."""
+        models = discovery.look_up("b")
+        if on_a_loop:
+            models = asyncio.run(discovery.look_up_async("b"))
+        models.insert(0, "mine")
+        assert discovery.resolve_model("b", "auto") == "real"
+
+    def test_request_fails_with_a_lookup_that_times_out(
+        self, mock_lg: Logger, discovery: ModelDiscovery, backend: MockBackend
+    ) -> None:
+        """As it would have itself, rather than go out for "auto"."""
+        client = LLMClient(mock_lg, backend, discovery)
+        with (
+            patch.object(backend, "list_models", side_effect=BackendTimeoutError("t")),
+            pytest.raises(BackendTimeoutError),
+        ):
+            client.chat([])
+
+    def test_request_goes_out_when_there_is_no_list(
+        self, mock_lg: Logger, discovery: ModelDiscovery, backend: MockBackend
+    ) -> None:
+        """The failure is logged, with its exception."""
+        client = LLMClient(mock_lg, backend, discovery)
+        error = BackendRequestError("not found", status_code=404)
+        with patch.object(backend, "list_models", side_effect=error):
+            assert client.chat([]).content == "mock"
+        extra = {"backend": "b", "exception": error}
+        mock_lg.warning.assert_any_call("model lookup failed", extra=extra)
+
+    @pytest.mark.parametrize("answer", [BackendRequestError("no", 403), [[]]])
+    def test_backend_that_needs_no_list_is_asked_once(
+        self,
+        mock_lg: Logger,
+        discovery: ModelDiscovery,
+        backend: MockBackend,
+        answer: Any,
+    ) -> None:
+        """Whether it refuses the list or has nothing on it; one warning is enough."""
+        client = LLMClient(mock_lg, backend, discovery)
+        with patch.object(backend, "list_models", side_effect=answer) as list_models:
+            assert [client.chat([]).content for _ in range(3)] == ["mock"] * 3
+        assert list_models.call_count == 1
+        assert mock_lg.warning.call_count == 1

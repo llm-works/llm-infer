@@ -12,10 +12,11 @@ from unittest.mock import MagicMock
 
 import pytest
 from appinfra.log import Logger
-from appinfra.runtime import ChanClosedError, StoppedError
+from appinfra.runtime import BacklogError, ChanClosedError, StoppedError
 
 from llm_infer.response.parsers.think import ThinkStreamSeparator
 from llm_infer.schemas.openai import FinishReason
+from llm_infer.serving.api.openai import streaming_generators
 from llm_infer.serving.api.openai.streaming_generators import (
     ChatStreamingGenerator,
     CompletionStreamingGenerator,
@@ -263,6 +264,25 @@ class TestChatStreamingGenerator:
         assert error["code"] == "error"
         assert error["message"] == "Server shutting down"  # as blocking requests get
         assert "[DONE]" in result[-1]
+
+    def test_a_client_reading_too_slowly_gets_an_error_event(self) -> None:
+        gen = self._make(raise_exc=BacklogError("answer ended: 16 bytes unread"))
+        result = asyncio.run(_collect(gen.stream(_request())))
+        error = json.loads(result[-2].removeprefix("data: ").strip())["error"]
+        assert error["code"] == "error"
+        assert "unread" in error["message"]
+        assert "[DONE]" in result[-1]
+
+    @pytest.mark.parametrize("error", [TimeoutError("late"), BacklogError("unread")])
+    def test_a_stream_given_up_on_is_cancelled(
+        self, error: Exception, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The engine side is still generating for it."""
+        send_cancel = MagicMock()
+        monkeypatch.setattr(streaming_generators, "send_cancel", send_cancel)
+        gen = self._make(raise_exc=error)
+        asyncio.run(_collect(gen.stream(_request())))
+        send_cancel.assert_called_once_with(gen._lg, gen.ipc, "r1")
 
     def test_failed_generation_emits_error_event(self) -> None:
         """A failed request is reported as an SSE error event."""

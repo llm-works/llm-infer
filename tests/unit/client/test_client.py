@@ -89,7 +89,7 @@ class MockBackend(Backend):
 
     async def chat_async(self, request: ChatRequest) -> ChatResponse:
         if self._ctx.rate_limiter is not None:
-            await asyncio.to_thread(self._ctx.rate_limiter.next)
+            await self._ctx.rate_limiter.anext()
         response = next(self._responses)
         self._last_response = response
         return response
@@ -98,7 +98,7 @@ class MockBackend(Backend):
         self, request: ChatRequest, holder: ResponseHolder | None = None
     ) -> AsyncIterator[str]:
         if self._ctx.rate_limiter is not None:
-            await asyncio.to_thread(self._ctx.rate_limiter.next)
+            await self._ctx.rate_limiter.anext()
         response = next(self._responses)
         for char in response.content:
             yield char

@@ -17,7 +17,7 @@ from appinfra.log import Logger
 from ....response.parsers.think import ThinkStreamSeparator
 from ....schemas.openai import AdapterInfoResponse, FinishReason, Role
 from ..cancel import send_cancel
-from ..errors import IPC_ERRORS, SHUTDOWN_ERRORS, SHUTDOWN_MESSAGE
+from ..errors import GAVE_UP_ERRORS, IPC_ERRORS, SHUTDOWN_ERRORS, SHUTDOWN_MESSAGE
 from .streaming import (
     create_chat_chunk,
     create_completion_chunk,
@@ -96,8 +96,8 @@ class StreamingGenerator(ABC):
     def _handle_ipc_error(self, e: Exception) -> tuple[str, str]:
         """Handle an IPC failure: log and return error SSE events.
 
-        Covers timeouts, the server shutting down, and ResponseError, raised
-        when the engine side fails the request.
+        Covers timeouts, a client reading too slowly, the server shutting down,
+        and ResponseError, raised when the engine side fails the request.
         """
         is_timeout = isinstance(e, TimeoutError)
         self._lg.warning(
@@ -121,7 +121,7 @@ class StreamingGenerator(ABC):
 
         final: Any = None
         try:
-            # aclosing: a client gone mid-stream frees its reply Chan at once
+            # aclosing: a client gone mid-stream ends its request at once
             async with aclosing(self.ipc.stream(internal_request)) as chunks:
                 async for chunk in chunks:  # ends after the final chunk
                     if chunk.is_final:
@@ -135,7 +135,7 @@ class StreamingGenerator(ABC):
             send_cancel(self._lg, self.ipc, internal_request.id)
             raise
         except IPC_ERRORS as e:
-            if isinstance(e, TimeoutError):
+            if isinstance(e, GAVE_UP_ERRORS):
                 send_cancel(self._lg, self.ipc, internal_request.id)
             for event in self._handle_ipc_error(e):
                 yield event

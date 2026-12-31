@@ -30,7 +30,7 @@ OpenAI-compatible server (vLLM, Ollama, `llm-infer serve`).
 | Module | Purpose |
 |--------|---------|
 | `strategy.py` | `RoutingStrategy` protocol and core types (`RoutingContext`, `RoutingDecision`, `RoutingResult`, `DecisionType`) |
-| `strategies.py` | Built-in strategy: `DefaultStrategy` (round-robin over enabled backends) |
+| `strategies.py` | Built-in strategy: `DefaultStrategy` (keeps the router's own choice of backend) |
 | `discovery.py` | `ModelDiscovery` — lazy model probing and model-to-backend resolution |
 | `router_helper.py` | Internal helpers for routing loop (setup, success/error handling) |
 
@@ -116,6 +116,17 @@ model: llama-3.1-8b
 By default, backends are lazily probed for available models on first use. To skip
 probing and use explicit models, specify a `models` list per backend.
 
+The probe is part of the request that needs it: a failure is retried and fallen back
+from (as model `auto`) like the request's own, and the next request probes again.
+A server without a model list is probed until it has accepted one request.
+
+A server error (5xx, except 501) is taken to mean that the server is down or starting. With
+`retry` configured, the probe is repeated until `retry.timeout`, by default without limit.
+A server that always answers `/models` that way needs a `models` list in its config; a
+`model` alone does not help a call that asks for `auto`.
+
+`router.resolve()` probes too, once and blocking; `lookup=False` leaves `auto` as it is.
+
 Reserved model names:
 - `auto` — probe backend and pick first available model
 - `default` — use backend's configured `model` (falls back to auto)
@@ -151,12 +162,13 @@ async with factory.from_config(config) as router:
 
 ### With Strategy
 
-`LLMRouter` resolves each request to a backend via a `RoutingStrategy`. The only
-built-in strategy is `default` (round-robin over enabled backends matching the
-requested model). Custom strategies live in external packages.
+`LLMRouter` sends each request to the backend named in the call, else to the one known
+to serve the requested model, else to the default backend (`default:` in the config, or
+the first enabled one). A `RoutingStrategy` can choose differently. The only built-in
+strategy, `default`, does not; custom strategies live in external packages.
 
 ```yaml
-# Built-in default strategy (round-robin) — also the implicit default
+# Built-in default strategy — the same as no strategy
 strategy:
   type: default
 
@@ -165,6 +177,11 @@ strategy:
   factory: myapp.routing
   priority_order: [fast, reliable]
 ```
+
+When a strategy goes on to another backend after an error, a model named by the caller
+is kept; without one, each backend uses its own default. A decision with
+`decision_type=DecisionType.FALLBACK` uses the new backend's default in either case,
+even if its `updated_request` names a model; to choose the model, leave the type out.
 
 For cross-provider model fallback on transient errors (5xx, 429, timeout,
 unavailable, or no status code), wrap the router with [`FallbackClient`](#cross-provider-fallback)
@@ -218,6 +235,19 @@ bare ref that no backend declares resolves at request time via the router's
 default. Models discovered at runtime (via `list_models()`) are routed
 first-wins. Qualified `model@backend` refs are validated at construction to
 name a configured backend; unknown backends raise `ConfigError`.
+
+#### Fallbacks for the model `auto`
+
+A call with `model="auto"` is looked up in the map as `auto`. One that omits the
+model, on a backend with `model: auto`, is looked up by the name the server gave,
+or as `auto` if it gave none, for example because it is down. Cover both:
+
+```python
+fallbacks = {
+    "llama-3.1-8b@local": "gpt-4o",  # the lookup worked, the request failed
+    "auto@local": "gpt-4o",  # the lookup failed
+}
+```
 
 ### Scripted Backend (no network, no model)
 

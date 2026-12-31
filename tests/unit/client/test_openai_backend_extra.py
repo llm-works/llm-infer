@@ -174,9 +174,11 @@ class TestListModels:
         mock_resp = MagicMock()
         mock_resp.json.side_effect = json.JSONDecodeError("bad", "{", 0)
         mock_resp.raise_for_status = MagicMock()
+        mock_resp.status_code = 200
         backend._client.get = MagicMock(return_value=mock_resp)
-        with pytest.raises(BackendRequestError):
+        with pytest.raises(BackendRequestError) as exc_info:
             backend.list_models()
+        assert not exc_info.value.is_transient  # the server did answer
         backend.close()
 
 

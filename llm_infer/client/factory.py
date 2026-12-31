@@ -448,12 +448,9 @@ class Factory:
         """Create routing strategy from config.
 
         Config formats:
-            Built-in strategies:
+            Built-in strategy (the only one):
                 strategy:
-                  type: fallback
-                  order: [primary, fallback]
-                  roles:
-                    synthesis: [gpt4, claude]
+                  type: default
 
             Custom factory (module must export Factory class):
                 strategy:

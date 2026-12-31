@@ -37,7 +37,6 @@ explicitly.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import uuid
 from typing import Any
@@ -271,12 +270,9 @@ class NativeVertexBackend:
         )
 
     async def _acquire_slot(self) -> None:
-        """Block on the rate limiter without pinning the event loop. Skips
-        cleanly when no limiter is configured."""
-        rl = self._ctx.rate_limiter
-        if rl is None:
-            return
-        await asyncio.to_thread(rl.next)
+        """Wait for the rate limiter, if one is configured."""
+        if self._ctx.rate_limiter is not None:
+            await self._ctx.rate_limiter.anext()
 
     async def _build_headers(self) -> dict[str, str]:
         """Auth headers plus the Vertex Priority tier header when configured.
