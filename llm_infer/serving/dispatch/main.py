@@ -167,15 +167,6 @@ class BootSequence:
         self._server = self._build_server(model_name)
         self._server.start_subprocess()
 
-        self._lg.info(
-            "server started",
-            extra={
-                "host": self._config.api.host,
-                "port": self.api_port,
-                "pid": self._server.pid,
-            },
-        )
-
     @property
     def api_port(self) -> int:
         """The port the API server bound; with api.port 0, the one the OS picked."""
